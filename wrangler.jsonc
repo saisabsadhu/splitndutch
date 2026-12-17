@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "splitndutch",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/healthz"]
+  },
+  "durable_objects": { "bindings": [{ "name": "TRIPS", "class_name": "Trips" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Trips"] }],
+  "observability": { "enabled": true }
+}

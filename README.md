@@ -26,20 +26,24 @@ npm test           # unit + API tests
 
 Needs Node.js 22.13 or newer.
 
-## Deploy free on Railway
+## Deploy free on Cloudflare
 
-Railway's Free plan ($0, $5 of usage a month, no card) easily covers a trip group.
+The live app runs on Cloudflare's Workers Free plan: pages are served from Cloudflare's network, and trips are stored in a SQLite-backed Durable Object, so data survives redeploys and the app never has a slow cold start.
 
-1. Sign in at [railway.com](https://railway.com) with GitHub.
-2. **New Project → Deploy from GitHub repo →** pick `splitndutch`. Railway reads `railway.json` and builds the `Dockerfile`.
-3. Add a **Volume** to the service (on the project canvas: **+ Create → Volume**, or right-click the service) with mount path **`/data`**. Without a volume, trips are wiped on every redeploy.
-4. **Settings → Networking → Generate Domain** to get a public `*.up.railway.app` link.
+```bash
+npx wrangler@4 login     # once; check the account with: npx wrangler@4 whoami
+npm run deploy           # prints the public *.workers.dev link
+```
 
-Every push to `main` redeploys automatically. On the Free plan the service sleeps after a few minutes with no traffic, so the first open after a quiet spell takes a second or two; after that it's instant.
+`npm run dev:cf` runs the same thing locally on port 8787, and `BASE_URL=http://localhost:8787 npm test` tests it. Free limits are 100,000 requests a day and 5 GB of storage. Pushing to `main` does not deploy; run `npm run deploy`.
 
 ### Logs
 
-Every request is logged as one JSON line (`time, level, message, method, path, status, ms, reqId, trip`), and errors include a short stack. In Railway open the service → **Logs** and filter, for example `@level:error` or `@status:500`. Set `LOG_LEVEL=debug|info|warn|error` to change the volume (default `info`). Each trip also keeps its own human-readable History.
+Every API request is logged as one JSON line (`time, level, message, method, path, status, ms, reqId, trip`), and errors include a short stack. See them in the Cloudflare dashboard under **Workers & Pages → splitndutch → Observability**, or live with `npx wrangler@4 tail`. Each trip also keeps its own human-readable History.
+
+## Or run it on any Node host
+
+`Dockerfile` and `railway.json` still work for Railway, a VPS or similar. Mount a persistent volume at **`/data`**, or trips are wiped on every redeploy.
 
 ### Settings
 
@@ -56,8 +60,11 @@ There are no accounts. Anyone with a trip's link can see and edit it, so share i
 ## Code
 
 ```
-src/server.js   HTTP server, routes, logging, static files
-src/db.js       SQLite schema and all reads/writes
+src/api.js      API routes and request logging, shared by both servers
+src/store.js    SQLite schema and all reads/writes, shared by both servers
+src/worker.js   Cloudflare entry point
+src/server.js   Node entry point: HTTP server and static files
+src/db.js       opens the SQLite file on Node
 src/money.js    paise maths: parsing, equal split, balances, settle-up
 src/log.js      JSON logger
 public/         index.html, app.js, style.css (no build step)

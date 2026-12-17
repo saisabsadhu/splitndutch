@@ -2,13 +2,16 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/server.js";
 
+// BASE_URL=http://localhost:8787 runs the same tests against `npm run dev:cf`.
+const external = process.env.BASE_URL;
 let server, base;
 before(async () => {
+  if (external) return void (base = external);
   ({ server } = createApp({ dbFile: ":memory:", writesPerMinute: 1000 }));
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => server.close());
+after(() => server?.close());
 
 const req = async (method, path, body) => {
   const res = await fetch(base + path, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -73,5 +76,8 @@ test("unknown trip is a 404, bad JSON a 400, pages and health work", async () =>
   const etag = page.headers.get("etag");
   assert.equal((await fetch(base + "/", { headers: { "If-None-Match": etag } })).status, 304);
   assert.deepEqual((await req("GET", "/healthz")).data.ok, true);
-  assert.equal((await req("GET", "/../package.json")).status, 404);
+  // Cloudflare answers unknown pages with the app shell, so only check nothing leaks there.
+  const leak = await req("GET", "/../package.json");
+  if (external) assert.match(leak.data, /^<!doctype html>/);
+  else assert.equal(leak.status, 404);
 });
