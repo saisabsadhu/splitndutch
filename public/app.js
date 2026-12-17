@@ -114,10 +114,32 @@ function toast(msg, bad = false) {
   // A modal dialog covers everything else, so show the toast inside it when one is open.
   const host = dlg.open ? dlg : document.body;
   if (t.parentElement !== host) host.appendChild(t);
-  t.textContent = msg;
+  t.innerHTML = `<span class="ti" aria-hidden="true">${bad ? "!" : "✓"}</span><span>${esc(friendly(msg))}</span>`;
   t.className = "show" + (bad ? " bad" : "");
+  t.onclick = () => (t.className = "");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.className = ""), bad ? 4000 : 2400);
+  toast.timer = setTimeout(() => (t.className = ""), bad ? 5000 : 2400);
+}
+
+/** Turns technical leftovers into plain words. */
+function friendly(msg) {
+  const m = String(msg ?? "");
+  if (/^Error \d+$/.test(m) || /failed to fetch|networkerror|load failed/i.test(m)) return "Couldn't reach SplitnDutch. Check your internet and try again.";
+  if (/^Something went wrong/.test(m)) return "Something went wrong on our side. Please try again in a moment.";
+  return m;
+}
+
+/** Shows an error under a form, and marks the field it's about. */
+function formError(form, msg, field) {
+  const box = $(".err", form);
+  $$("[aria-invalid]", form).forEach((x) => x.removeAttribute("aria-invalid"));
+  box.textContent = msg ? friendly(msg) : "";
+  const input = field && form.elements[field];
+  if (input) {
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    input.addEventListener("input", () => input.removeAttribute("aria-invalid"), { once: true });
+  }
 }
 
 const today = () => {
@@ -202,7 +224,7 @@ async function route() {
       myTrips = data.trips;
       route.config = data.config ?? {};
     } catch (err) {
-      app.innerHTML = `<section class="card pad center"><h2>Can't reach SplitnDutch</h2><p class="muted">${esc(err.message)}</p><button class="btn primary" id="retry">Try again</button></section>`;
+      app.innerHTML = `<section class="card pad oops"><div class="big-emoji">🏔️</div><h2>Can't reach SplitnDutch</h2><p class="muted">${esc(friendly(err.message))}</p><button class="btn primary" id="retry">Try again</button></section>`;
       $("#retry").onclick = () => route();
       return;
     }
@@ -282,20 +304,20 @@ function renderAuth(signup) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(form));
-    const err = $("#auth-err");
-    err.textContent = "";
+    const fail = (msg, field) => void formError(form, msg, field);
+    fail("");
     if (signup) {
-      if (!String(f.name).trim()) return void (err.textContent = "Tell us your name");
+      if (!String(f.name).trim()) return fail("Tell us your name", "name");
       if (useEmail) {
         delete f.phone;
-        if (!/^\S+@\S+\.\S+$/.test(String(f.email).trim())) return void (err.textContent = "Enter a valid email address");
+        if (!/^\S+@\S+\.\S+$/.test(String(f.email).trim())) return fail("That email doesn't look right. Example: you@gmail.com", "email");
       } else {
         delete f.email;
         const digits = String(f.phone).replace(/\D/g, "");
-        if (!String(f.phone).trim().startsWith("+") && !/^(0|91)?[6-9]\d{9}$/.test(digits)) return void (err.textContent = "Enter your 10-digit mobile number");
+        if (!String(f.phone).trim().startsWith("+") && !/^(0|91)?[6-9]\d{9}$/.test(digits)) return fail("Enter your 10-digit mobile number, like 98765 43210", "phone");
       }
-    } else if (!String(f.login).trim()) return void (err.textContent = "Enter your mobile number or email");
-    if (String(f.password).length < 8) return void (err.textContent = signup ? "Use at least 8 characters for your password" : "Enter your password");
+    } else if (!String(f.login).trim()) return fail("Enter your mobile number or email", "login");
+    if (String(f.password).length < 8) return fail(signup ? "Use at least 8 characters for your password" : "Enter your password", "password");
     const btn = $("button.primary", form);
     btn.disabled = true;
     try {
@@ -305,7 +327,8 @@ function renderAuth(signup) {
       myTrips = fresh.trips;
       go(nextPath());
     } catch (ex) {
-      err.textContent = ex.message;
+      const field = ex.status === 409 ? (f.phone ? "phone" : "email") : ex.status === 401 ? "password" : /mobile/i.test(ex.message) ? (signup ? "phone" : "login") : /email/i.test(ex.message) ? "email" : /password/i.test(ex.message) ? "password" : null;
+      fail(ex.message, field);
       btn.disabled = false;
     }
   });

@@ -8,9 +8,13 @@
  *    Copy the web app URL.
  * 5. Give the app the URL and secret (see README: SHEETS_WEBHOOK_URL / SHEETS_SECRET).
  *
- * The app sends a trip about 15 seconds after any change. Each tab is rewritten
- * in full, so the sheet always mirrors the app. Edits made in the sheet are
- * overwritten on the next change; it's a copy, not a second place to edit.
+ * The app sends a trip about 15 seconds after any change. Each trip tab is
+ * rewritten in full, so it always mirrors the app (edits made there are
+ * overwritten; it's a copy, not a second place to edit).
+ *
+ * The "Activity log" tab is different: new events (who added, edited, deleted
+ * or paid what, and when) are only ever appended, never rewritten. If the app
+ * ever loses data, this log still has the full history.
  */
 function doPost(e) {
   var body = JSON.parse(e.postData.contents);
@@ -24,14 +28,47 @@ function doPost(e) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (body.deleted) {
       var old = findTab(ss, body.deleted);
-      if (old) old.setName(("Deleted " + old.getName()).slice(0, 99));
+      if (old) {
+        appendLog(ss, old.getName(), [{ at: new Date().toISOString(), who: "", action: "trip.delete", detail: "Trip deleted" }]);
+        old.setName(("Deleted " + old.getName()).slice(0, 99));
+      }
     } else if (body.trip) {
       writeTrip(ss, body.trip);
+      logNew(ss, body.trip);
     }
   } finally {
     lock.releaseLock();
   }
   return ContentService.createTextOutput(JSON.stringify({ ok: true }));
+}
+
+var LOG_TAB = "Activity log";
+var safe = function (v) { return typeof v === "string" && /^[=+\-@]/.test(v) ? "'" + v : v; };
+
+/** Appends only the events this sheet hasn't seen yet (remembered per trip). */
+function logNew(ss, t) {
+  var props = PropertiesService.getScriptProperties();
+  var key = "seen_" + t.id;
+  var seen = Number(props.getProperty(key) || 0);
+  var fresh = (t.log || []).filter(function (a) { return a.id > seen; });
+  if (!fresh.length) return;
+  appendLog(ss, t.name + " [" + t.id.slice(0, 6) + "]", fresh);
+  props.setProperty(key, String(fresh[fresh.length - 1].id));
+}
+
+function appendLog(ss, tripLabel, events) {
+  var sh = ss.getSheetByName(LOG_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(LOG_TAB, 0);
+    sh.getRange(1, 1, 1, 5).setValues([["When (IST)", "Trip", "Who", "What happened", "Type"]]).setFontWeight("bold").setBackground("#e3f3ec");
+    sh.setFrozenRows(1);
+  }
+  var tz = "Asia/Kolkata";
+  var rows = events.map(function (a) {
+    return [Utilities.formatDate(new Date(a.at), tz, "yyyy-MM-dd HH:mm:ss"), safe(tripLabel), safe(a.who || "—"), safe(a.detail), a.action];
+  });
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, 5).setValues(rows);
+  sh.autoResizeColumns(1, 5);
 }
 
 function findTab(ss, tripId) {
@@ -63,14 +100,21 @@ function writeTrip(ss, t) {
     rows.push([e.date, e.type, e.description, e.category, Number(e.amount), e.paidBy, e.split, e.shares, e.note]);
   });
 
+  rows.push([]);
+  var histHead = rows.length + 1;
+  rows.push(["History (newest first)", "Who", "What happened"]);
+  (t.log || []).slice().reverse().slice(0, 300).forEach(function (a) {
+    rows.push([Utilities.formatDate(new Date(a.at), "Asia/Kolkata", "yyyy-MM-dd HH:mm"), a.who || "—", a.detail]);
+  });
+
   var width = 9;
-  // Text starting with = + - @ would run as a formula, so keep it as plain text.
-  var safe = function (v) { return typeof v === "string" && /^[=+\-@]/.test(v) ? "'" + v : v; };
+  // Text starting with = + - @ would run as a formula, so it's kept as plain text (see safe()).
   var grid = rows.map(function (r) { var x = r.map(safe); while (x.length < width) x.push(""); return x; });
   sh.getRange(1, 1, grid.length, width).setValues(grid);
   sh.getRange(1, 1, 1, width).setFontWeight("bold");
   sh.getRange(3, 1, 1, 5).setFontWeight("bold").setBackground("#e3f3ec");
   sh.getRange(head, 1, 1, width).setFontWeight("bold").setBackground("#e3f3ec");
+  sh.getRange(histHead, 1, 1, 3).setFontWeight("bold").setBackground("#e3f3ec");
   sh.setFrozenRows(0);
   sh.autoResizeColumns(1, width);
 }

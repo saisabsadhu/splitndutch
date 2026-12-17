@@ -199,7 +199,7 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
         const ok = await verifyPassword(String(body.password ?? ""), row?.pass ?? "pbkdf2$1$AAAA$AAAA");
         if (!row || !ok) {
           log.warn("login failed", { ip });
-          throw new HttpError(401, "Mobile number / email or password is wrong");
+          throw new HttpError(401, "That number or email and password don't match. Check them and try again.");
         }
         return { status: 200, data: { user: store.user(row.id) }, cookies: [await startSession(row.id, secure)] };
       }

@@ -265,6 +265,7 @@ export class Store {
       deleteReceipt: p("DELETE FROM receipts WHERE id = ? AND trip_id = ?"),
       // activity & backups
       activity: p("SELECT at, actor, action, detail FROM activity WHERE trip_id = ? ORDER BY id DESC LIMIT 150"),
+      activityAll: p("SELECT id, at, actor, action, detail FROM activity WHERE trip_id = ? ORDER BY id"),
       insertActivity: p("INSERT INTO activity (trip_id, actor, action, detail) VALUES (?, ?, ?, ?)"),
       queueBackup: p("INSERT OR REPLACE INTO backup_queue (trip_id, queued_at) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))"),
       backupQueue: p("SELECT trip_id FROM backup_queue ORDER BY queued_at LIMIT 20"),
@@ -890,6 +891,8 @@ export class Store {
         note: e.note ?? "",
       })),
       settleUp: settleUp(c.net).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
+      // Who did what, oldest first. The sheet appends new rows to a log that is never rewritten.
+      log: this.q.activityAll.all(tripId).map((a) => ({ id: a.id, at: a.at, who: a.actor ?? "", action: a.action, detail: a.detail })),
     };
   }
 
