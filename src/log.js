@@ -1,14 +1,14 @@
-// One JSON object per line on stdout/stderr. Railway, Render and Fly all parse
+// One JSON object per line on stdout/stderr. Cloudflare and Railway both parse
 // this format, so logs can be filtered by level, path, status or trip.
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
-const min = LEVELS[(process.env.LOG_LEVEL || "info").toLowerCase()] ?? LEVELS.info;
+const min = LEVELS[(globalThis.process?.env?.LOG_LEVEL || "info").toLowerCase()] ?? LEVELS.info;
 
 function write(level, message, fields = {}) {
   if (LEVELS[level] < min) return;
   const line = JSON.stringify({ time: new Date().toISOString(), level, message, ...fields });
-  if (LEVELS[level] >= LEVELS.warn) process.stderr.write(line + "\n");
-  else process.stdout.write(line + "\n");
+  if (LEVELS[level] >= LEVELS.warn) console.error(line);
+  else console.log(line);
 }
 
 export const log = {
