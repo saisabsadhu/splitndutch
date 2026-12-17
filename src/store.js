@@ -745,6 +745,19 @@ export class Store {
 
   // ---------- backups ----------
 
+  /** The first time a backup target is configured, queue every trip so the Sheet starts complete. */
+  seedBackupsOnce(target) {
+    const key = "backup_seeded";
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+    if (row?.value === target) return 0;
+    return this.db.transaction(() => {
+      const ids = this.db.prepare("SELECT id FROM trips").all();
+      for (const { id } of ids) this.q.queueBackup.run(id);
+      this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, target);
+      return ids.length;
+    });
+  }
+
   pendingBackups() {
     return this.q.backupQueue.all().map((r) => r.trip_id);
   }

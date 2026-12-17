@@ -46,6 +46,9 @@ export class Trips extends DurableObject {
     migrate(db);
     this.store = new Store(db);
     this.api = createApi(this.store);
+    if (env.SHEETS_WEBHOOK_URL && this.store.seedBackupsOnce(env.SHEETS_WEBHOOK_URL)) {
+      ctx.blockConcurrencyWhile(() => this.scheduleBackup());
+    }
   }
 
   async fetch(request) {

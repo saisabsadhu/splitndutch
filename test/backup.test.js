@@ -31,3 +31,14 @@ test("sheet backup sends changed trips once, retries failures, reports deletions
   await pushBackups(store, { url: "https://example.com/x", secret: "s", fetchFn });
   assert.equal(sent.at(-1).deleted, id);
 });
+
+test("turning the backup on queues every existing trip once", () => {
+  const store = openDb(":memory:");
+  const user = store.user(store.createUser({ email: "b@example.com", name: "B", pass: "x" }));
+  const a = store.createTrip(user, { name: "One" });
+  const b = store.createTrip(user, { name: "Two" });
+  for (const id of store.pendingBackups()) store.backupDone(id);
+  assert.equal(store.seedBackupsOnce("https://example.com/x"), 2);
+  assert.deepEqual(store.pendingBackups().sort(), [a, b].sort());
+  assert.equal(store.seedBackupsOnce("https://example.com/x"), 0, "only once per target");
+});

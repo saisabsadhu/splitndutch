@@ -45,6 +45,7 @@ export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerM
   const api = createApi(store, { writesPerMinute, authPerMinute });
 
   let backupTimer = null;
+  if (sheets.url && store.seedBackupsOnce(sheets.url)) setTimeout(() => scheduleBackup(), 0);
   function scheduleBackup() {
     if (!sheets.url || backupTimer) return;
     backupTimer = setTimeout(async () => {
