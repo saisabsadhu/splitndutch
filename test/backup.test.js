@@ -42,3 +42,18 @@ test("turning the backup on queues every existing trip once", () => {
   assert.deepEqual(store.pendingBackups().sort(), [a, b].sort());
   assert.equal(store.seedBackupsOnce("https://example.com/x"), 0, "only once per target");
 });
+
+test("a wrong secret in the Sheet script counts as a failure, so it's logged and retried", async () => {
+  const store = openDb(":memory:");
+  const u = store.createUser({ email: "x@example.com", name: "X", pass: "p" });
+  store.createTrip(store.user(u), { name: "T" });
+  const calls = [];
+  const fetchFn = async (url) => {
+    calls.push(url);
+    if (url.startsWith("https://script.google.com/")) return new Response(null, { status: 302, headers: { Location: "https://script.googleusercontent.com/macros/echo?x=1" } });
+    return new Response(JSON.stringify({ ok: false, error: "bad secret" }), { headers: { "Content-Type": "application/json" } });
+  };
+  await assert.rejects(pushBackups(store, { url: "https://script.google.com/macros/s/abc/exec", secret: "s", fetchFn }), /backups failed/);
+  assert.equal(calls[1], "https://script.googleusercontent.com/macros/echo?x=1");
+  assert.equal(store.pendingBackups().length, 1, "still queued for retry");
+});
