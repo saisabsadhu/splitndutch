@@ -1,0 +1,33 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openDb } from "../src/db.js";
+import { pushBackups } from "../src/backup.js";
+
+test("sheet backup sends changed trips once, retries failures, reports deletions", async () => {
+  const store = openDb(":memory:");
+  const user = store.user(store.createUser({ email: "a@example.com", name: "Asha", pass: "x" }));
+  const id = store.createTrip(user, { name: "Goa", members: ["Ben"] });
+  const s = store.state(id, user);
+  store.addExpense(id, user, { description: "Villa", amount: 90000, paidBy: s.me, split: { mode: "equal", members: s.members.map((m) => m.id) } });
+
+  const sent = [];
+  let fail = true;
+  const fetchFn = async (url, init) => {
+    if (fail) return new Response("no", { status: 500 });
+    sent.push(JSON.parse(init.body));
+    return new Response(null, { status: 302 });
+  };
+  await assert.rejects(pushBackups(store, { url: "https://example.com/x", secret: "s", fetchFn }));
+  assert.equal(store.pendingBackups().length, 1, "kept for retry");
+  fail = false;
+  assert.equal(await pushBackups(store, { url: "https://example.com/x", secret: "s", fetchFn }), 1);
+  assert.equal(sent[0].secret, "s");
+  assert.equal(sent[0].trip.name, "Goa");
+  assert.deepEqual(sent[0].trip.members.map((m) => m.balance), ["450.00", "-450.00"]);
+  assert.equal(sent[0].trip.entries[0].paidBy, "Asha 900.00");
+  assert.equal(await pushBackups(store, { url: "https://example.com/x", secret: "s", fetchFn }), 0, "nothing new");
+
+  store.deleteTrip(id, user);
+  await pushBackups(store, { url: "https://example.com/x", secret: "s", fetchFn });
+  assert.equal(sent.at(-1).deleted, id);
+});

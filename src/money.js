@@ -24,12 +24,14 @@ export function splitEqual(total, n) {
 
 /**
  * Net balance per member. Positive = others owe them, negative = they owe.
- * entries: [{ paidBy, amount, shares: [{ memberId, amount }] }]
+ * entries: [{ payers: [{ memberId, amount }], shares: [{ memberId, amount }] }]
+ * (or the older { paidBy, amount } form for a single payer)
  */
 export function balances(memberIds, entries) {
   const net = new Map(memberIds.map((id) => [id, 0]));
   for (const e of entries) {
-    net.set(e.paidBy, (net.get(e.paidBy) ?? 0) + e.amount);
+    const payers = e.payers ?? [{ memberId: e.paidBy, amount: e.amount }];
+    for (const p of payers) net.set(p.memberId, (net.get(p.memberId) ?? 0) + p.amount);
     for (const s of e.shares) net.set(s.memberId, (net.get(s.memberId) ?? 0) - s.amount);
   }
   return net;
@@ -61,4 +63,31 @@ export function settleUp(net) {
     if (d.v === 0) debtors.shift();
   }
   return out;
+}
+
+/**
+ * Split `total` paise in proportion to `weights` (percent, shares…) using the
+ * largest-remainder method, so the parts always add up to exactly `total`.
+ * Ties go to the earlier entry, so the result is deterministic.
+ */
+export function allocate(total, weights) {
+  const sum = weights.reduce((a, w) => a + w, 0);
+  if (sum <= 0) return weights.map(() => 0);
+  const T = BigInt(total);
+  const S = BigInt(sum);
+  const parts = weights.map((w) => Number((T * BigInt(w)) / S));
+  const rems = weights.map((w, i) => [(T * BigInt(w)) % S, i]);
+  let left = total - parts.reduce((a, b) => a + b, 0);
+  rems.sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] > b[0] ? -1 : 1));
+  for (let k = 0; left > 0; k++, left--) parts[rems[k % rems.length][1]] += 1;
+  return parts;
+}
+
+/** "12.5" -> 1250 (hundredths), for percents and share counts. null if invalid. */
+export function parseWeight(input) {
+  const s = String(input ?? "").replace(/[\s%,]/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const [w, f = ""] = s.split(".");
+  const v = Number(w) * 100 + Number(f.padEnd(2, "0"));
+  return Number.isSafeInteger(v) && v <= 100_000_00 ? v : null;
 }

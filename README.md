@@ -2,13 +2,14 @@
 
 **Split the trip, not the friendship.**
 
-A small, fast Splitwise-style app for trips. No sign-up: create a trip, share one link in the group chat, and everyone adds what they paid. At the end it shows the fewest payments to settle up, with a one-tap **Pay by UPI** button.
+A fast, Splitwise-style web app for trips, built for India (₹, UPI) and free to run.
 
-- Split equally (pick who's in) or by exact amounts
-- Edit or delete any expense; record payments ("Mark as paid")
-- Balances, suggested settle-up, CSV export
-- History tab: who added, edited or deleted what, and when
-- Works on any phone; add it to your home screen
+- **Accounts and private trips.** Sign up with email and password. A trip is visible only to its members; friends join with an invite link and pick their name. The creator can make a new link (the old one stops working) or delete the trip.
+- **Any split.** For each expense pick who's in, who paid (one person or several, with amounts), and split equally, by exact amounts, by percentage or by shares. Totals are checked live and again on the server, and amounts can only be numbers.
+- **Bill photos.** Attach up to 3 photos per expense; they're shrunk on the phone and stored in the app's database.
+- **Settle up.** Fewest payments to clear everyone, a "Pay by UPI" button when the receiver has a UPI ID, and "Mark as paid".
+- **History, categories, CSV export**, and an optional **Google Sheet backup** of every trip.
+- **Installable.** Add it to your home screen; it opens like an app and shows the last data when offline.
 
 ## Why it's fast
 
@@ -53,14 +54,35 @@ Every API request is logged as one JSON line (`time, level, message, method, pat
 | `DATA_DIR` | `./data` (`/data` in Docker) | Railway's volume path wins when a volume is attached |
 | `LOG_LEVEL` | `info` | |
 
-## Privacy
+## Google Sheet backup (optional)
 
-There are no accounts. Anyone with a trip's link can see and edit it, so share it only with the group. Links are 14 random characters and can't be guessed.
+1. Create a Google Sheet, open **Extensions → Apps Script**, paste [`sheets/backup.gs`](sheets/backup.gs) and save.
+2. **Project Settings → Script properties**: add `SECRET` with a long random value.
+3. **Deploy → New deployment → Web app**, execute as *Me*, access *Anyone*. Copy the URL.
+4. Give the app the URL and secret:
+   ```bash
+   npx wrangler@4 secret put SHEETS_WEBHOOK_URL
+   npx wrangler@4 secret put SHEETS_SECRET
+   ```
+   (On a Node host, set the same two environment variables.)
+
+About 15 seconds after any change, the trip's tab is rewritten in full (people, balances, settle-up and every expense). A deleted trip's tab is renamed "Deleted …". The sheet is a copy: edits there are overwritten.
+
+## Security
+
+- Passwords are hashed with PBKDF2-SHA256 (100k rounds, random salt). Sessions are random tokens in an HttpOnly, SameSite=Lax cookie; only their hash is stored. Changing your password logs out your other devices.
+- Every trip API call checks that you're a member; outsiders get the same "not found" as for a trip that doesn't exist.
+- Writes must be JSON from the app's own origin, and are rate-limited per IP (sign-in attempts more strictly).
+- CSV exports and the Sheet backup neutralise text that a spreadsheet would run as a formula.
+- There is no email-based password reset yet (it would need an email service). If someone forgets their password, they can make a new account and be re-added to the trip.
 
 ## Code
 
 ```
-src/api.js      API routes and request logging, shared by both servers
+src/api.js      API routes, auth checks and request logging, shared by both servers
+src/auth.js     password hashing, session tokens, cookies (Web Crypto)
+src/backup.js   Google Sheet backup sender
+sheets/         the Apps Script that writes the Sheet
 src/store.js    SQLite schema and all reads/writes, shared by both servers
 src/worker.js   Cloudflare entry point
 src/server.js   Node entry point: HTTP server and static files

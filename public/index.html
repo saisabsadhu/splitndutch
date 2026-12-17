@@ -3,22 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>SplitnDutch: split trip expenses</title>
-  <meta name="description" content="Split trip expenses with friends. No sign-up, share one link, settle up by UPI.">
+  <title>SplitnDutch</title>
+  <meta name="description" content="Split trip expenses with friends: private trips, any kind of split, bill photos, settle up by UPI.">
   <meta name="theme-color" content="#0f6b56">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="SplitnDutch">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
 </head>
 <body>
-  <header class="bar">
-    <a href="/" class="brand"><img src="/icon.svg" alt="" width="28" height="28"> SplitnDutch</a>
-    <span id="me" class="me"></span>
+  <header class="top">
+    <div class="bar">
+      <a href="/" class="brand"><img src="/icon.svg" alt="" width="28" height="28"> SplitnDutch</a>
+      <span id="me"></span>
+    </div>
   </header>
   <main id="app"><p class="muted center pad">Loading…</p></main>
   <div id="toast" role="status" aria-live="polite"></div>
-  <dialog id="dlg"><form method="dialog" id="dlg-form"></form></dialog>
+  <dialog id="dlg"><form id="dlg-form" novalidate></form></dialog>
   <noscript><p class="pad">SplitnDutch needs JavaScript turned on.</p></noscript>
 </body>
 </html>

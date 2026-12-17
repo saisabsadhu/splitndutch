@@ -5,7 +5,8 @@ import { gzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { openDb } from "./db.js";
 import { HttpError } from "./store.js";
-import { createApi, logRequest, parseBody, SECURITY_HEADERS } from "./api.js";
+import { createApi, logRequest, parseBody, SECURITY_HEADERS, MAX_JSON, MAX_UPLOAD } from "./api.js";
+import { pushBackups, BACKUP_DELAY_MS } from "./backup.js";
 import { log, errorFields } from "./log.js";
 
 const PUBLIC_DIR = new URL("../public/", import.meta.url).pathname;
@@ -16,7 +17,11 @@ const TYPES = {
   ".svg": "image/svg+xml",
   ".webmanifest": "application/manifest+json",
   ".json": "application/json",
+  ".png": "image/png",
 };
+
+// Page routes handled by the single-page app.
+const APP_ROUTES = /^\/(?:$|t\/|join\/|login$|signup$|account$)/;
 
 /** Load every static file once, pre-gzipped, with an ETag. Nothing touches disk per request. */
 function loadStatic() {
@@ -34,10 +39,24 @@ function loadStatic() {
   return files;
 }
 
-export function createApp({ dbFile = ":memory:", writesPerMinute = 120 } = {}) {
+export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {} } = {}) {
   const store = openDb(dbFile);
   const files = loadStatic();
-  const api = createApi(store, { writesPerMinute });
+  const api = createApi(store, { writesPerMinute, authPerMinute });
+
+  let backupTimer = null;
+  function scheduleBackup() {
+    if (!sheets.url || backupTimer) return;
+    backupTimer = setTimeout(async () => {
+      backupTimer = null;
+      try {
+        await pushBackups(store, sheets);
+      } catch {
+        scheduleBackup(); // retry later; failures are already logged
+      }
+    }, BACKUP_DELAY_MS);
+    backupTimer.unref?.();
+  }
 
   function sendFile(req, res, file, cache) {
     const headers = { "Content-Type": file.type, ETag: file.etag, "Cache-Control": cache, Vary: "Accept-Encoding", ...SECURITY_HEADERS };
@@ -65,24 +84,16 @@ export function createApp({ dbFile = ":memory:", writesPerMinute = 120 } = {}) {
     res.end(body);
   }
 
-  function readBody(req) {
+  function readLimited(req, max) {
     return new Promise((resolve, reject) => {
       let size = 0;
       const chunks = [];
+      // Keep reading past the limit (and drop it) so the client still gets a clean 413.
       req.on("data", (c) => {
         size += c.length;
-        if (size > 64 * 1024) {
-          reject(new HttpError(413, "Request too large"));
-          req.destroy();
-        } else chunks.push(c);
+        if (size <= max) chunks.push(c);
       });
-      req.on("end", () => {
-        try {
-          resolve(parseBody(Buffer.concat(chunks).toString("utf8")));
-        } catch (err) {
-          reject(err);
-        }
-      });
+      req.on("end", () => (size > max ? reject(new HttpError(413, "That's too big to upload")) : resolve(new Uint8Array(Buffer.concat(chunks)))));
       req.on("error", reject);
     });
   }
@@ -109,22 +120,35 @@ export function createApp({ dbFile = ":memory:", writesPerMinute = 120 } = {}) {
         return sendJson(req, res, ok ? 200 : 503, { ok, uptime: Math.round(process.uptime()) });
       }
       if (path.startsWith("/api/")) {
-        const out = await api({ method: req.method, path, ip: ctx.ip, readBody: () => readBody(req), ctx });
-        if (out.text === undefined) return sendJson(req, res, out.status, out.data);
-        res.writeHead(out.status, out.headers);
-        return res.end(out.text);
+        const out = await api({
+          method: req.method,
+          path,
+          ip: ctx.ip,
+          header: (name) => req.headers[name.toLowerCase()],
+          readBody: async () => parseBody(Buffer.from(await readLimited(req, MAX_JSON)).toString("utf8")),
+          readBytes: () => readLimited(req, MAX_UPLOAD),
+          secure: req.headers["x-forwarded-proto"] === "https",
+          ctx,
+        });
+        if (req.method !== "GET") scheduleBackup();
+        if (out.body !== undefined) {
+          res.writeHead(out.status, { ...SECURITY_HEADERS, ...out.headers });
+          return res.end(out.body);
+        }
+        if (out.cookies?.length) res.setHeader("Set-Cookie", out.cookies);
+        return sendJson(req, res, out.status, out.data);
       }
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
-      if (path === "/" || path.startsWith("/t/")) return sendFile(req, res, files.get("/index.html"), "no-cache");
+      if (APP_ROUTES.test(path)) return sendFile(req, res, files.get("/index.html"), "no-cache");
       const file = files.get(path);
-      if (file) return sendFile(req, res, file, "public, max-age=300, must-revalidate");
+      if (file) return sendFile(req, res, file, path === "/sw.js" ? "no-cache" : "public, max-age=300, must-revalidate");
       throw new HttpError(404, "Not found");
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       ctx.reason = err.message;
       if (status === 500) log.error("unhandled error", { reqId: ctx.id, ...errorFields(err) });
       if (res.headersSent) return res.destroy();
-      sendJson(req, res, status, { error: status === 500 ? "Something went wrong. Try again." : err.message });
+      sendJson(req, res, status, { error: status === 500 ? "Something went wrong. Try again." : err.message, ...(err.extra ?? {}) });
     }
   }
 
@@ -141,7 +165,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (process.env.RAILWAY_ENVIRONMENT && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
     log.warn("no Railway volume attached: data will be lost on every redeploy. Add a volume mounted at /data.");
   }
-  const { server } = createApp({ dbFile });
+  const { server } = createApp({ dbFile, sheets: { url: process.env.SHEETS_WEBHOOK_URL, secret: process.env.SHEETS_SECRET ?? "" } });
   server.listen(port, () => log.info("server started", { port, dbFile, node: process.version }));
 
   const shutdown = (signal) => {

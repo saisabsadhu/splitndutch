@@ -8,35 +8,103 @@ const dlg = $("#dlg");
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "THB", "SGD", "IDR", "NPR", "LKR", "VND", "MYR", "JPY", "AUD"];
+const CURRENCIES = ["INR", "USD", "EUR", "GBP", "AED", "THB", "SGD", "IDR", "NPR", "LKR", "VND", "MYR", "JPY", "AUD", "BTN"];
+const CATEGORIES = {
+  food: ["🍽️", "Food"],
+  stay: ["🏨", "Stay"],
+  travel: ["🚕", "Travel"],
+  fun: ["🎉", "Activities"],
+  drinks: ["🍻", "Drinks"],
+  shopping: ["🛍️", "Shopping"],
+  fuel: ["⛽", "Fuel"],
+  groceries: ["🛒", "Groceries"],
+  tickets: ["🎟️", "Tickets"],
+  other: ["🧾", "Other"],
+};
+const GUESS = [
+  [/dinner|lunch|breakfast|food|swiggy|zomato|cafe|café|restaurant|dhaba|thali|pizza|biryani|snack|chai|tea|coffee|maggi|momo/i, "food"],
+  [/hotel|hostel|stay|room|airbnb|homestay|villa|resort|camp|tent|oyo/i, "stay"],
+  [/cab|taxi|uber|ola|rapido|bus|train|flight|auto|metro|scooty|scooter|bike|ferry|toll|parking|car\b/i, "travel"],
+  [/beer|wine|bar\b|pub|drinks|alcohol|vodka|whisky|rum|shots/i, "drinks"],
+  [/petrol|diesel|fuel|cng/i, "fuel"],
+  [/ticket|entry|pass\b|museum|fort|permit/i, "tickets"],
+  [/grocer|supermarket|dmart|blinkit|zepto|bigbasket|water|fruits/i, "groceries"],
+  [/shop|market|souvenir|gift|clothes/i, "shopping"],
+  [/trek|rafting|paragliding|scuba|diving|safari|party|club|game|activity|tour|guide|boat/i, "fun"],
+];
+const MAX_AMOUNT = 10_00_00_000; // ₹10 crore, in rupees
 
-let state = null; // latest trip state from the server
+let me = null; // signed-in user
+let myTrips = [];
+let state = null; // open trip
 let tab = "expenses";
 let pollTimer = null;
 
-// ---------- small helpers ----------
+// ---------- helpers ----------
 
 function money(minor, currency = state?.trip.currency ?? "INR") {
   const v = minor / 100;
+  const frac = minor % 100 ? 2 : 0;
+  let out;
   try {
-    return new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: minor % 100 ? 2 : 0 }).format(v);
+    out = new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: frac, minimumFractionDigits: frac }).format(Math.abs(v));
   } catch {
-    return `${currency} ${v.toFixed(2)}`;
+    out = `${currency} ${Math.abs(v).toFixed(2)}`;
   }
+  return (v < 0 ? "−" : "") + out;
 }
 const plain = (minor) => (minor / 100).toFixed(2).replace(/\.00$/, "");
+const hundredths = (v) => (v / 100).toFixed(2).replace(/\.?0+$/, "");
+
+/** "1,250.5" -> 125050 paise; NaN when it isn't a valid amount. */
+function toMinor(text) {
+  const s = String(text ?? "").replace(/,/g, "").trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return NaN;
+  return Math.round(Number(s) * 100);
+}
+const toWeight = toMinor; // percents and shares use the same hundredths format
+
+/** Keeps a text field to digits and one dot with up to 2 decimals. */
+function numberOnly(input) {
+  input.addEventListener("input", () => {
+    const maxWhole = Number(input.dataset.num) || 8;
+    let v = input.value.replace(/[^\d.]/g, "");
+    const dot = v.indexOf(".");
+    if (dot !== -1) v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, "").slice(0, 2);
+    const [w, f] = v.split(".");
+    v = w.replace(/^0+(?=\d)/, "").slice(0, maxWhole) + (f !== undefined ? "." + f : "");
+    if (v !== input.value) {
+      input.value = v;
+      input.classList.add("shake");
+      setTimeout(() => input.classList.remove("shake"), 250);
+    }
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !/[\d.]/.test(e.key)) e.preventDefault();
+  });
+}
+const wireNumbers = (root) => $$("input[data-num]", root).forEach(numberOnly);
 
 function toast(msg, bad = false) {
   const t = $("#toast");
+  // A modal dialog covers everything else, so show the toast inside it when one is open.
+  const host = dlg.open ? dlg : document.body;
+  if (t.parentElement !== host) host.appendChild(t);
   t.textContent = msg;
   t.className = "show" + (bad ? " bad" : "");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.className = ""), 2600);
+  toast.timer = setTimeout(() => (t.className = ""), bad ? 4000 : 2400);
 }
 
+const today = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
 function niceDate(iso) {
-  const d = new Date(iso + (iso.length === 10 ? "T00:00:00" : ""));
-  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", weekday: iso.length === 10 ? "short" : undefined });
+  const yest = new Date(new Date(today() + "T00:00:00").getTime() - 86400000);
+  if (iso === today()) return "Today";
+  if (iso === new Date(yest.getTime() - yest.getTimezoneOffset() * 60000).toISOString().slice(0, 10)) return "Yesterday";
+  return new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
 }
 function ago(iso) {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -46,25 +114,34 @@ function ago(iso) {
   return new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 }
 
-// Who is using this phone, per trip (just a label for the history log).
-const meKey = (id) => `snd:me:${id}`;
-const getMe = () => (state ? localStorage.getItem(meKey(state.trip.id)) : null);
-const setMe = (name) => localStorage.setItem(meKey(state.trip.id), name);
-
-function rememberTrip(trip) {
-  const list = JSON.parse(localStorage.getItem("snd:trips") || "[]").filter((t) => t.id !== trip.id);
-  list.unshift({ id: trip.id, name: trip.name, at: Date.now() });
-  localStorage.setItem("snd:trips", JSON.stringify(list.slice(0, 20)));
+const COLORS = ["#0f6b56", "#d9861c", "#5f259f", "#b23a1d", "#1f6fb2", "#7a8a1a", "#c2185b", "#00838f", "#6d4c41", "#455a64"];
+function avatar(name, id, size = "") {
+  const initials = String(name).split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  return `<span class="av ${size}" data-c="${(id ?? 0) % COLORS.length}" aria-hidden="true">${esc(initials)}</span>`;
+}
+function paintAvatars(root = document) {
+  $$(".av[data-c]", root).forEach((a) => (a.style.background = COLORS[Number(a.dataset.c)]));
 }
 
 async function call(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify({ ...body, actor: getMe() ?? "" }) : undefined,
-  });
-  const data = await res.json().catch(() => ({ error: "Network error" }));
-  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: "same-origin",
+    });
+  } catch {
+    throw Object.assign(new Error("You're offline. Check your connection and try again."), { offline: true });
+  }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith("/api/auth")) {
+    me = null;
+    go("/login?next=" + encodeURIComponent(location.pathname));
+    throw new Error("Please log in");
+  }
+  if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { status: res.status, data });
   return data;
 }
 
@@ -72,7 +149,7 @@ const tripPath = (suffix = "") => `/api/trips/${state.trip.id}${suffix}`;
 
 async function mutate(method, suffix, body, okMsg) {
   try {
-    state = await call(method, tripPath(suffix), body);
+    state = await call(method, tripPath(suffix), body ?? (method === "DELETE" ? undefined : {}));
     render();
     if (okMsg) toast(okMsg);
     return true;
@@ -82,32 +159,266 @@ async function mutate(method, suffix, body, okMsg) {
   }
 }
 
+function go(path) {
+  history.pushState(null, "", path);
+  route();
+}
+
 // ---------- routing ----------
 
-function route() {
+async function route() {
   clearInterval(pollTimer);
-  const m = location.pathname.match(/^\/t\/([A-Za-z0-9]+)/);
+  if (dlg.open) dlg.close();
+  const path = location.pathname;
+  if (!route.loaded) {
+    try {
+      const data = await call("GET", "/api/me");
+      me = data.user;
+      myTrips = data.trips;
+    } catch (err) {
+      app.innerHTML = `<section class="card pad center"><h2>Can't reach SplitnDutch</h2><p class="muted">${esc(err.message)}</p><button class="btn primary" id="retry">Try again</button></section>`;
+      $("#retry").onclick = () => route();
+      return;
+    }
+    route.loaded = true;
+  }
+  renderBar();
+  window.scrollTo(0, 0);
+  if (path === "/login" || path === "/signup") return me ? go(nextPath()) : renderAuth(path === "/signup");
+  // New visitors (and invited friends) most likely need an account; links to a trip suggest they have one.
+  if (!me) return go((path === "/" || path.startsWith("/join/") ? "/signup" : "/login") + (path !== "/" ? "?next=" + encodeURIComponent(path) : ""));
+  if (path === "/account") return renderAccount();
+  let m = path.match(/^\/join\/([A-Za-z0-9]+)/);
+  if (m) return renderJoin(m[1]);
+  m = path.match(/^\/t\/([A-Za-z0-9]+)/);
   if (m) return openTrip(m[1]);
   state = null;
   renderHome();
 }
+const nextPath = () => {
+  const n = new URLSearchParams(location.search).get("next");
+  return n && n.startsWith("/") && !n.startsWith("//") ? n : "/";
+};
+
+function renderBar() {
+  $("#me").innerHTML = me ? `<a href="/account" data-link class="who-link">${avatar(me.name, me.id, "sm")}<span>${esc(me.name.split(" ")[0])}</span></a>` : "";
+  paintAvatars($("#me"));
+}
+
+// ---------- auth ----------
+
+function renderAuth(signup) {
+  document.title = (signup ? "Sign up" : "Log in") + " · SplitnDutch";
+  state = null;
+  const joining = nextPath().startsWith("/join/");
+  app.innerHTML = `
+    <section class="hero">
+      <h1>Split the trip,<br>not the friendship.</h1>
+      <p class="muted">Add expenses as you go, split them any way you like, and settle up by UPI at the end.</p>
+    </section>
+    <form class="card pad stack auth" id="auth" novalidate>
+      ${joining ? `<p class="pill">You've been invited to a trip. ${signup ? "Sign up" : "Log in"} to join it.</p>` : ""}
+      <h2>${signup ? "Create your account" : "Welcome back"}</h2>
+      ${signup ? `<label>Your name <input name="name" required maxlength="40" autocomplete="given-name" placeholder="What friends call you"></label>` : ""}
+      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email" inputmode="email" autocapitalize="off"></label>
+      <label>Password <input name="password" type="password" required minlength="8" maxlength="200" autocomplete="${signup ? "new-password" : "current-password"}" placeholder="${signup ? "At least 8 characters" : ""}"></label>
+      <p class="err" id="auth-err" role="alert"></p>
+      <button class="btn primary big">${signup ? "Sign up" : "Log in"}</button>
+      <p class="center muted small">${signup ? "Already have an account?" : "New here?"} <a href="/${signup ? "login" : "signup"}${esc(location.search)}" data-link>${signup ? "Log in" : "Create an account"}</a></p>
+    </form>
+    <ul class="features">
+      <li><span>🔒</span><div><b>Private trips.</b> Only people you invite can see them.</div></li>
+      <li><span>➗</span><div><b>Any split.</b> Equal, exact amounts, percentages or shares, with one or more payers.</div></li>
+      <li><span>📷</span><div><b>Bills & backup.</b> Attach bill photos and export to a spreadsheet anytime.</div></li>
+    </ul>`;
+  const form = $("#auth");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const err = $("#auth-err");
+    err.textContent = "";
+    if (signup && !String(f.get("name")).trim()) return void (err.textContent = "Tell us your name");
+    if (!/^\S+@\S+\.\S+$/.test(String(f.get("email")).trim())) return void (err.textContent = "Enter a valid email address");
+    if (String(f.get("password")).length < 8) return void (err.textContent = signup ? "Use at least 8 characters for your password" : "Enter your password");
+    const btn = $("button", form);
+    btn.disabled = true;
+    try {
+      await call("POST", `/api/auth/${signup ? "signup" : "login"}`, Object.fromEntries(f));
+      const fresh = await call("GET", "/api/me");
+      me = fresh.user;
+      myTrips = fresh.trips;
+      go(nextPath());
+    } catch (ex) {
+      err.textContent = ex.message;
+      btn.disabled = false;
+    }
+  });
+}
+
+// ---------- account ----------
+
+function renderAccount() {
+  document.title = "Account · SplitnDutch";
+  state = null;
+  app.innerHTML = `
+    <a href="/" data-link class="back">← All trips</a>
+    <form class="card pad stack" id="profile">
+      <h2>Your profile</h2>
+      <p class="muted small">${esc(me.email)}</p>
+      <label>Name <input name="name" value="${esc(me.name)}" required maxlength="40"></label>
+      <label>UPI ID <span class="muted small">so friends can pay you back in one tap</span>
+        <input name="upi" value="${esc(me.upi ?? "")}" maxlength="120" placeholder="yourname@okicici" autocapitalize="off" inputmode="email"></label>
+      <button class="btn primary">Save</button>
+    </form>
+    <form class="card pad stack" id="pw">
+      <h2>Change password</h2>
+      <label>Current password <input name="current" type="password" required autocomplete="current-password"></label>
+      <label>New password <input name="next" type="password" required minlength="8" maxlength="200" autocomplete="new-password"></label>
+      <button class="btn">Change password</button>
+    </form>
+    <button class="btn ghost danger-text" id="logout">Log out</button>`;
+  $("#profile").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      me = (await call("PATCH", "/api/me", Object.fromEntries(new FormData(e.target)))).user;
+      renderBar();
+      toast("Saved");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  $("#pw").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await call("POST", "/api/me/password", Object.fromEntries(new FormData(e.target)));
+      e.target.reset();
+      toast("Password changed. Other devices were logged out.");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  $("#logout").addEventListener("click", async () => {
+    await call("POST", "/api/auth/logout", {}).catch(() => {});
+    if ("caches" in window) await caches.delete("snd-data-v2").catch(() => {});
+    me = null;
+    myTrips = [];
+    go("/login");
+  });
+}
+
+// ---------- home ----------
+
+async function renderHome() {
+  document.title = "SplitnDutch";
+  const draw = () => {
+    const owed = myTrips.reduce((t, x) => t + (x.currency === "INR" ? x.balance : 0), 0);
+    app.innerHTML = `
+      <section class="hello">
+        <h1>Hi ${esc(me.name.split(" ")[0])} 👋</h1>
+        ${myTrips.length ? `<p class="muted">${owed > 0 ? `Overall you get back <b class="pos">${money(owed, "INR")}</b>` : owed < 0 ? `Overall you owe <b class="neg">${money(-owed, "INR")}</b>` : "You're all settled up."}</p>` : ""}
+      </section>
+      <button class="btn primary big" id="new">＋ New trip</button>
+      ${myTrips.length
+        ? `<ul class="trips">${myTrips
+            .map(
+              (t) => `<li><a class="card trip" href="/t/${esc(t.id)}" data-link>
+                <span class="trip-icon">🧳</span>
+                <div class="grow"><b>${esc(t.name)}</b><div class="muted small">${t.people} people · ${money(t.total, t.currency)} spent</div></div>
+                <div class="right small ${t.balance > 0 ? "pos" : t.balance < 0 ? "neg" : "muted"}">${t.balance > 0 ? "you get<br><b>" + money(t.balance, t.currency) + "</b>" : t.balance < 0 ? "you owe<br><b>" + money(-t.balance, t.currency) + "</b>" : "settled"}</div>
+              </a></li>`,
+            )
+            .join("")}</ul>`
+        : `<div class="card pad center empty"><div class="big-emoji">🧳</div><p><b>No trips yet</b></p><p class="muted">Create one and share the invite link with your friends. If a friend sent you a link, just open it.</p></div>`}`;
+    $("#new").addEventListener("click", newTripDialog);
+  };
+  draw();
+  try {
+    myTrips = (await call("GET", "/api/me")).trips;
+    if (location.pathname === "/" && !dlg.open) draw();
+  } catch {}
+}
+
+function newTripDialog() {
+  openDialog(
+    `<h2>New trip</h2>
+     <div class="stack">
+       <label>Trip name <input name="name" required maxlength="80" placeholder="Goa, Dec 2026" autocomplete="off"></label>
+       <label>Who's coming? <span class="muted small">Names separated by commas. You're added automatically, and friends can also join later with the invite link.</span>
+         <textarea name="members" rows="3" maxlength="2000" placeholder="Rohan, Priya, Aman, Neha"></textarea></label>
+       <label>Currency <select name="currency">${CURRENCIES.map((c) => `<option>${c}</option>`).join("")}</select></label>
+     </div>
+     <div class="row end"><button class="btn ghost" data-close>Cancel</button><button class="btn primary">Create trip</button></div>`,
+    async (f) => {
+      const members = String(f.get("members")).split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+      try {
+        const { id } = await call("POST", "/api/trips", { name: f.get("name"), currency: f.get("currency"), members });
+        dlg.close();
+        history.pushState(null, "", `/t/${id}`);
+        tab = "expenses";
+        await openTrip(id);
+        inviteDialog(true);
+      } catch (err) {
+        toast(err.message, true);
+        return false;
+      }
+    },
+  );
+}
+
+// ---------- join ----------
+
+async function renderJoin(code) {
+  document.title = "Join a trip · SplitnDutch";
+  state = null;
+  let info;
+  try {
+    info = await call("GET", `/api/join/${code}`);
+  } catch (err) {
+    app.innerHTML = `<section class="card pad center"><div class="big-emoji">🔗</div><h2>Invite link not valid</h2><p class="muted">${esc(err.message)}</p><a class="btn" href="/" data-link>Go to my trips</a></section>`;
+    return;
+  }
+  if (info.already) return go(`/t/${info.trip.id}`);
+  app.innerHTML = `
+    <section class="card pad stack">
+      <p class="muted small">You're invited to</p>
+      <h1>${esc(info.trip.name)}</h1>
+      ${info.spots.length ? `<h2>Which one are you?</h2>
+        <p class="muted small">Pick your name so expenses already added for you are linked to your account.</p>
+        <div class="choices">${info.spots.map((s) => `<button class="choice" data-spot="${s.id}">${avatar(s.name, s.id)} ${esc(s.name)}</button>`).join("")}</div>
+        <p class="muted small center">or</p>` : ""}
+      <button class="btn ${info.spots.length ? "" : "primary"}" id="as-me">Join as ${esc(me.name)}${info.spots.length ? " (I'm not on the list)" : ""}</button>
+    </section>`;
+  paintAvatars(app);
+  const join = async (memberId) => {
+    try {
+      const { id } = await call("POST", `/api/join/${code}`, memberId ? { memberId } : {});
+      toast(`Joined ${info.trip.name}`);
+      go(`/t/${id}`);
+    } catch (err) {
+      toast(err.message, true);
+      renderJoin(code);
+    }
+  };
+  $$("[data-spot]").forEach((b) => b.addEventListener("click", () => join(Number(b.dataset.spot))));
+  $("#as-me").addEventListener("click", () => join(null));
+}
+
+// ---------- trip ----------
 
 async function openTrip(id) {
   try {
     state = await call("GET", `/api/trips/${id}`);
   } catch (err) {
-    app.innerHTML = `<section class="card pad center"><h2>Trip not found</h2><p class="muted">${esc(err.message)}</p><a class="btn" href="/">Start a new trip</a></section>`;
+    if (err.data?.join) return go(`/join/${err.data.join}`);
+    app.innerHTML = `<section class="card pad center"><div class="big-emoji">🔒</div><h2>Can't open this trip</h2><p class="muted">${esc(err.message)}</p><a class="btn" href="/" data-link>Go to my trips</a></section>`;
     return;
   }
-  rememberTrip(state.trip);
   render();
-  if (!getMe() && state.members.length) pickMe();
-  // Friends' changes show up without a reload.
   pollTimer = setInterval(async () => {
-    if (document.hidden || dlg.open) return;
+    if (document.hidden || dlg.open || !state) return;
     try {
       const next = await call("GET", tripPath());
-      if (JSON.stringify(next.entries) !== JSON.stringify(state.entries) || next.members.length !== state.members.length) {
+      if (JSON.stringify(next) !== JSON.stringify(state)) {
         state = next;
         render();
       }
@@ -115,194 +426,211 @@ async function openTrip(id) {
   }, 15000);
 }
 
-// ---------- home ----------
-
-function renderHome() {
-  $("#me").textContent = "";
-  document.title = "SplitnDutch: split trip expenses";
-  const recent = JSON.parse(localStorage.getItem("snd:trips") || "[]");
-  app.innerHTML = `
-    <section class="hero">
-      <h1>Split the trip, not the friendship.</h1>
-      <p class="muted">No sign-up. Make a trip, share the link in your group chat, everyone adds what they paid. Settle up by UPI at the end.</p>
-    </section>
-    <form class="card pad stack" id="new-trip">
-      <h2>Start a trip</h2>
-      <label>Trip name <input name="name" required maxlength="80" placeholder="Goa, Dec 2026" autocomplete="off"></label>
-      <label>Who's going? <span class="muted small">one name per line or separated by commas</span>
-        <textarea name="members" rows="4" placeholder="Saisab, Rohan, Priya, Aman, Neha" required></textarea></label>
-      <label>Your name <span class="muted small">so the history shows who did what</span>
-        <input name="me" maxlength="40" placeholder="Saisab" autocomplete="given-name"></label>
-      <label>Currency <select name="currency">${CURRENCIES.map((c) => `<option>${c}</option>`).join("")}</select></label>
-      <button class="btn primary">Create trip</button>
-    </form>
-    ${recent.length ? `<section class="card pad"><h2>Your trips on this phone</h2><ul class="list">${recent.map((t) => `<li><a href="/t/${esc(t.id)}" data-link>${esc(t.name)}</a></li>`).join("")}</ul></section>` : ""}
-  `;
-  $("#new-trip").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const me = String(f.get("me") || "").trim();
-    const members = String(f.get("members")).split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
-    if (me && !members.some((m) => m.toLowerCase() === me.toLowerCase())) members.unshift(me);
-    const btn = $("button", e.target);
-    btn.disabled = true;
-    try {
-      const { id } = await call("POST", "/api/trips", { name: f.get("name"), currency: f.get("currency"), members, actor: me });
-      if (me) localStorage.setItem(meKey(id), members.find((m) => m.toLowerCase() === me.toLowerCase()));
-      history.pushState(null, "", `/t/${id}`);
-      await openTrip(id);
-      shareDialog(true);
-    } catch (err) {
-      toast(err.message, true);
-      btn.disabled = false;
-    }
-  });
-}
-
-// ---------- trip ----------
-
 const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? "Someone";
 const memberOf = (id) => state.members.find((m) => m.id === id);
+const you = (id, name = nameOf(id)) => (id === state.me ? "You" : esc(name));
 
 function render() {
   if (!state) return;
   document.title = `${state.trip.name} · SplitnDutch`;
-  const me = getMe();
-  $("#me").innerHTML = me ? `<button class="link" id="who">You: ${esc(me)}</button>` : "";
-  $("#who")?.addEventListener("click", pickMe);
-
-  const mine = state.members.find((m) => m.name === me);
-  const summary = mine
-    ? mine.balance > 0
-      ? `<span class="pos">You get back ${money(mine.balance)}</span>`
-      : mine.balance < 0
-        ? `<span class="neg">You owe ${money(-mine.balance)}</span>`
-        : `<span class="muted">You're all square</span>`
-    : "";
-
+  const mine = memberOf(state.me);
+  const summary = mine.balance > 0 ? `You get back <b>${money(mine.balance)}</b>` : mine.balance < 0 ? `You owe <b>${money(-mine.balance)}</b>` : "You're all settled up";
+  const y = window.scrollY;
   app.innerHTML = `
+    <a href="/" data-link class="back">← All trips</a>
     <section class="trip-head">
-      <div>
+      <div class="th-top">
         <h1>${esc(state.trip.name)}</h1>
-        <p class="muted">${state.members.length} people · ${money(state.total)} spent ${summary ? "· " + summary : ""}</p>
+        <button class="btn small on-dark" id="invite">＋ Invite</button>
       </div>
-      <button class="btn" id="share">Share link</button>
+      <div class="th-stats">
+        <div><span>Total spent</span><b>${money(state.total)}</b></div>
+        <div><span>Your share</span><b>${money(mine.share)}</b></div>
+        <div><span>You paid</span><b>${money(mine.paid)}</b></div>
+      </div>
+      <p class="th-me ${mine.balance > 0 ? "up" : mine.balance < 0 ? "down" : ""}">${summary}</p>
     </section>
     <nav class="tabs" role="tablist">
-      ${[["expenses", "Expenses"], ["balances", "Settle up"], ["people", "People"], ["history", "History"]]
+      ${[["expenses", "Expenses"], ["balances", "Settle up"], ["people", "People"], ["more", "More"]]
         .map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${tab === k}">${l}</button>`)
         .join("")}
     </nav>
     <section id="panel">${panels[tab]()}</section>
-    ${tab === "expenses" ? `<button class="fab" id="add">+ Add expense</button>` : ""}
-  `;
-  $("#share").addEventListener("click", () => shareDialog(false));
+    <button class="fab" id="add">＋ Add expense</button>`;
+  paintAvatars(app);
+  $("#invite").addEventListener("click", () => inviteDialog(false));
   $$("[data-tab]").forEach((b) => b.addEventListener("click", () => ((tab = b.dataset.tab), render())));
-  $("#add")?.addEventListener("click", () => expenseDialog());
+  $("#add").addEventListener("click", () => expenseDialog());
   wire[tab]?.();
+  $$(".bar[data-w]").forEach((b) => (b.style.width = b.dataset.w + "%"));
+  window.scrollTo(0, y);
+}
+
+function payerText(e) {
+  if (e.payers.length === 1) return `${you(e.payers[0].memberId)} paid`;
+  return `${e.payers.length} people paid`;
+}
+function myPart(e) {
+  const paid = e.payers.find((p) => p.memberId === state.me)?.amount ?? 0;
+  const owe = e.shares.find((s) => s.memberId === state.me)?.amount ?? 0;
+  const d = paid - owe;
+  if (!paid && !owe) return `<span class="muted small">not involved</span>`;
+  return d > 0 ? `<span class="pos small">you lent ${money(d)}</span>` : d < 0 ? `<span class="neg small">you owe ${money(-d)}</span>` : `<span class="muted small">your share ${money(owe)}</span>`;
 }
 
 const panels = {
   expenses() {
-    if (!state.members.length) return `<div class="card pad center muted">Add people first in the People tab.</div>`;
-    if (!state.entries.length) return `<div class="card pad center"><p>No expenses yet.</p><p class="muted">Tap <b>+ Add expense</b> after the first chai.</p></div>`;
+    if (!state.entries.length) {
+      return `<div class="card pad center empty"><div class="big-emoji">🧾</div><p><b>No expenses yet</b></p><p class="muted">Tap <b>＋ Add expense</b> after the first chai.</p></div>`;
+    }
     let lastDate = "";
     return `<ul class="card entries">${state.entries
       .map((e) => {
         const head = e.date !== lastDate ? `<li class="day">${niceDate(e.date)}</li>` : "";
         lastDate = e.date;
         if (e.kind === "payment") {
-          return `${head}<li class="entry pay" data-entry="${e.id}"><div><b>${esc(nameOf(e.paidBy))}</b> paid <b>${esc(nameOf(e.shares[0]?.memberId))}</b></div><div class="amt">${money(e.amount)}</div></li>`;
+          return `${head}<li class="entry pay" data-entry="${e.id}" tabindex="0"><span class="cat">💸</span><div class="grow"><div>${you(e.payers[0]?.memberId)} paid ${esc(nameOf(e.shares[0]?.memberId))}</div><div class="muted small">settle-up payment</div></div><div class="amt">${money(e.amount)}</div></li>`;
         }
-        const who = e.shares.length === state.members.length ? "everyone" : e.shares.map((s) => nameOf(s.memberId)).join(", ");
-        return `${head}<li class="entry" data-entry="${e.id}"><div><div>${esc(e.description)}</div><div class="muted small">${esc(nameOf(e.paidBy))} paid · split ${e.splitMode === "exact" ? "by amount" : "equally"} with ${esc(who)}</div></div><div class="amt">${money(e.amount)}</div></li>`;
+        const [icon] = CATEGORIES[e.category] ?? CATEGORIES.other;
+        return `${head}<li class="entry" data-entry="${e.id}" tabindex="0"><span class="cat">${icon}</span>
+          <div class="grow"><div class="desc">${esc(e.description)}${e.receipts.length ? ` <span title="Bill attached">📎</span>` : ""}</div>
+          <div class="muted small">${payerText(e)} · ${e.shares.length === state.members.length ? "split with everyone" : `split with ${e.shares.length}`}</div></div>
+          <div class="right"><div class="amt">${money(e.amount)}</div>${myPart(e)}</div></li>`;
       })
       .join("")}</ul>`;
   },
 
   balances() {
     const rows = [...state.members].sort((a, b) => b.balance - a.balance);
+    const max = Math.max(1, ...rows.map((m) => Math.abs(m.balance)));
     const plan = state.settlements;
+    const cats = Object.entries(state.byCategory).sort((a, b) => b[1] - a[1]);
     return `
       <div class="card pad">
-        <h2>Who owes whom</h2>
-        ${plan.length ? `<ul class="list settle">${plan
-          .map((s, i) => {
-            const to = memberOf(s.to);
-            const upi = to?.upi && state.trip.currency === "INR";
-            return `<li><div><b>${esc(nameOf(s.from))}</b> pays <b>${esc(nameOf(s.to))}</b> <span class="amt">${money(s.amount)}</span></div>
-              <div class="row">${upi ? `<a class="btn small upi" href="${esc(upiLink(to, s.amount))}">Pay by UPI</a>` : ""}<button class="btn small" data-paid="${i}">Mark as paid</button></div></li>`;
-          })
-          .join("")}</ul>
-          <p class="muted small">Fewest payments to settle everyone. Add a UPI ID in People to get a "Pay by UPI" button.</p>`
+        <h2>Suggested payments</h2>
+        ${plan.length
+          ? `<ul class="list settle">${plan
+              .map((s, i) => {
+                const to = memberOf(s.to);
+                const upi = to?.upi && state.trip.currency === "INR";
+                return `<li><div class="flow">${avatar(nameOf(s.from), s.from)}<span class="grow"><b>${you(s.from)}</b> → <b>${you(s.to)}</b></span><span class="amt">${money(s.amount)}</span></div>
+                  <div class="row">${upi ? `<a class="btn small upi" href="${esc(upiLink(to, s.amount))}">Pay by UPI</a>` : ""}<button class="btn small" data-paid="${i}">Mark as paid</button></div></li>`;
+              })
+              .join("")}</ul>
+              <p class="muted small">The fewest payments that settle everyone. Add UPI IDs in People to get "Pay by UPI" buttons.</p>`
           : `<p class="muted">Everyone is settled up. 🎉</p>`}
+        <button class="btn small ghost" id="record">Record a different payment</button>
       </div>
       <div class="card pad">
         <h2>Balances</h2>
-        <ul class="list">${rows
-          .map((m) => `<li class="spread"><span>${esc(m.name)} <span class="muted small">spent share ${money(m.share)}</span></span>
-            <span class="${m.balance > 0 ? "pos" : m.balance < 0 ? "neg" : "muted"}">${m.balance > 0 ? "gets " + money(m.balance) : m.balance < 0 ? "owes " + money(-m.balance) : "settled"}</span></li>`)
+        <ul class="list balances">${rows
+          .map(
+            (m) => `<li><div class="spread"><span class="flow">${avatar(m.name, m.id)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}<span class="muted small block">paid ${money(m.paid)} · share ${money(m.share)}</span></span></span>
+              <b class="${m.balance > 0 ? "pos" : m.balance < 0 ? "neg" : "muted"}">${m.balance > 0 ? "gets " + money(m.balance) : m.balance < 0 ? "owes " + money(-m.balance) : "settled"}</b></div>
+              <div class="track"><span class="bar ${m.balance >= 0 ? "pos-bg" : "neg-bg"}" data-w="${Math.round((Math.abs(m.balance) / max) * 100)}"></span></div></li>`,
+          )
           .join("")}</ul>
-        <p class="small"><a href="${tripPath("/export.csv")}" download>Download as spreadsheet (CSV)</a></p>
-      </div>`;
+      </div>
+      ${cats.length ? `<div class="card pad"><h2>Where the money went</h2><ul class="list">${cats
+        .map(([k, v]) => `<li><div class="spread"><span>${(CATEGORIES[k] ?? CATEGORIES.other).join(" ")}</span><b>${money(v)}</b></div><div class="track"><span class="bar pos-bg" data-w="${Math.round((v / state.total) * 100)}"></span></div></li>`)
+        .join("")}</ul></div>` : ""}`;
   },
 
   people() {
     return `
-      <ul class="card list pad">${state.members
-        .map((m) => `<li class="spread"><span>${esc(m.name)}${m.upi ? ` <span class="muted small">${esc(m.upi)}</span>` : ""}</span>
-          <span class="row"><button class="btn small" data-edit-member="${m.id}">Edit</button><button class="btn small ghost" data-del-member="${m.id}" aria-label="Remove ${esc(m.name)}">Remove</button></span></li>`)
+      <div class="card pad invite-card">
+        <h2>Invite friends</h2>
+        <p class="muted small">Only people on this list can see the trip. Send the invite link: friends sign up, then pick their name.</p>
+        <button class="btn primary" id="share-invite">Share invite link</button>
+      </div>
+      <ul class="card list pad people">${state.members
+        .map(
+          (m) => `<li class="spread"><span class="flow">${avatar(m.name, m.id)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}
+            <span class="muted small block">${m.owner ? "created the trip · " : ""}${m.joined ? "joined" : "not joined yet"}${m.upi ? " · " + esc(m.upi) : ""}</span></span></span>
+            <span class="row nowrap"><button class="btn small" data-edit-member="${m.id}">Edit</button>${m.id !== state.me && !m.owner ? `<button class="btn small ghost" data-del-member="${m.id}" aria-label="Remove ${esc(m.name)}">✕</button>` : ""}</span></li>`,
+        )
         .join("")}</ul>
       <form class="card pad stack" id="add-member">
         <h2>Add someone</h2>
-        <label>Name <input name="name" required maxlength="40"></label>
-        <label>UPI ID <span class="muted small">optional, for one-tap payback</span><input name="upi" maxlength="120" placeholder="name@okicici" inputmode="email" autocapitalize="off"></label>
+        <p class="muted small">Add a name now to include them in expenses. They can claim it when they join.</p>
+        <label>Name <input name="name" required maxlength="40" autocomplete="off"></label>
+        <label>UPI ID <span class="muted small">optional</span><input name="upi" maxlength="120" placeholder="name@okicici" inputmode="email" autocapitalize="off"></label>
         <button class="btn primary">Add</button>
       </form>`;
   },
 
-  history() {
-    if (!state.activity.length) return `<div class="card pad muted center">Nothing yet.</div>`;
-    return `<ul class="card list pad history">${state.activity
-      .map((a) => `<li><div>${esc(a.detail)}</div><div class="muted small">${a.actor ? esc(a.actor) + " · " : ""}${ago(a.at)}</div></li>`)
-      .join("")}</ul>`;
+  more() {
+    return `
+      <div class="card pad stack">
+        <h2>Trip settings</h2>
+        <form id="trip-settings" class="stack">
+          <label>Trip name <input name="name" value="${esc(state.trip.name)}" required maxlength="80"></label>
+          <label>Currency <select name="currency">${CURRENCIES.map((c) => `<option ${c === state.trip.currency ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+          <button class="btn">Save</button>
+        </form>
+        <a class="btn" href="${tripPath("/export.csv")}" download>⬇ Download as spreadsheet (CSV)</a>
+        ${state.trip.isOwner ? `<button class="btn danger" id="del-trip">Delete trip</button>` : ""}
+      </div>
+      <div class="card pad">
+        <h2>History</h2>
+        ${state.activity.length ? `<ul class="list history">${state.activity
+          .map((a) => `<li><div>${esc(a.detail)}</div><div class="muted small">${a.actor ? esc(a.actor) + " · " : ""}${ago(a.at)}</div></li>`)
+          .join("")}</ul>` : `<p class="muted">Nothing yet.</p>`}
+      </div>`;
   },
 };
 
 const wire = {
   expenses() {
-    $$("[data-entry]").forEach((li) =>
-      li.addEventListener("click", () => {
+    $$("[data-entry]").forEach((li) => {
+      const open = () => {
         const e = state.entries.find((x) => x.id === Number(li.dataset.entry));
         if (e.kind === "payment") paymentDialog(e);
-        else expenseDialog(e);
-      }),
-    );
+        else detailDialog(e);
+      };
+      li.addEventListener("click", open);
+      li.addEventListener("keydown", (ev) => ev.key === "Enter" && open());
+    });
   },
   balances() {
     $$("[data-paid]").forEach((b) =>
-      b.addEventListener("click", async () => {
+      b.addEventListener("click", () => {
         const s = state.settlements[Number(b.dataset.paid)];
-        b.disabled = true;
-        await mutate("POST", "/payments", { from: s.from, to: s.to, amount: plain(s.amount) }, `Recorded: ${nameOf(s.from)} paid ${nameOf(s.to)}`);
+        recordDialog(s.from, s.to, s.amount);
       }),
     );
+    $("#record").addEventListener("click", () => recordDialog(state.me, state.members.find((m) => m.id !== state.me)?.id, 0));
   },
   people() {
+    $("#share-invite").addEventListener("click", () => inviteDialog(false));
     $("#add-member").addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
-      if (await mutate("POST", "/members", { name: f.get("name"), upi: f.get("upi") }, `Added ${f.get("name")}`)) {
-        if (!getMe()) pickMe();
-      }
+      await mutate("POST", "/members", { name: f.get("name"), upi: f.get("upi") }, `Added ${f.get("name")}`);
     });
     $$("[data-del-member]").forEach((b) =>
       b.addEventListener("click", () => {
         const m = memberOf(Number(b.dataset.delMember));
-        if (confirm(`Remove ${m.name} from this trip?`)) mutate("DELETE", `/members/${m.id}`, {}, `Removed ${m.name}`);
+        if (confirm(`Remove ${m.name} from this trip?`)) mutate("DELETE", `/members/${m.id}`, undefined, `Removed ${m.name}`);
       }),
     );
     $$("[data-edit-member]").forEach((b) => b.addEventListener("click", () => memberDialog(memberOf(Number(b.dataset.editMember)))));
+  },
+  more() {
+    $("#trip-settings").addEventListener("submit", (e) => {
+      e.preventDefault();
+      mutate("PATCH", "", Object.fromEntries(new FormData(e.target)), "Saved");
+    });
+    $("#del-trip")?.addEventListener("click", async () => {
+      if (!confirm(`Delete “${state.trip.name}” for everyone? This can't be undone.`)) return;
+      try {
+        await call("DELETE", tripPath());
+        toast("Trip deleted");
+        go("/");
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
   },
 };
 
@@ -313,59 +641,58 @@ function upiLink(member, minor) {
 
 // ---------- dialogs ----------
 
-function openDialog(html, onSubmit) {
+let dialogGen = 0;
+function openDialog(html, onSubmit, { wide = false } = {}) {
+  const gen = ++dialogGen;
   const form = $("#dlg-form");
   form.innerHTML = html;
   form.oninput = null;
+  form.onchange = null;
   form.className = "";
+  dlg.className = wide ? "wide" : "";
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const btn = $("button.primary", form);
+    const btn = e.submitter ?? $("button.primary", form);
     if (btn) btn.disabled = true;
     const ok = await onSubmit(new FormData(form), e.submitter);
-    if (ok !== false) dlg.close();
-    else if (btn) btn.disabled = false;
+    if (ok === false) {
+      if (btn) btn.disabled = false;
+    } else if (dlg.open && gen === dialogGen) dlg.close(); // unless the handler opened another dialog
   };
   $$("[data-close]", form).forEach((b) => b.addEventListener("click", (e) => (e.preventDefault(), dlg.close())));
-  dlg.showModal();
-  $("input:not([type=checkbox]):not([type=radio]), select", form)?.focus();
+  wireNumbers(form);
+  paintAvatars(form);
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
+  const first = $("input:not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea", form);
+  if (first && !matchMedia("(pointer: coarse)").matches) first.focus();
 }
 
-function pickMe() {
-  if (!state.members.length) return;
+function inviteDialog(fresh) {
+  const url = `${location.origin}/join/${state.trip.invite}`;
+  const text = `Join “${state.trip.name}” on SplitnDutch to add and split expenses: ${url}`;
   openDialog(
-    `<h2>Who are you?</h2>
-     <p class="muted small">Only used to label changes in History on this phone.</p>
-     <div class="stack">${state.members.map((m) => `<button class="btn" name="me" value="${esc(m.name)}">${esc(m.name)}</button>`).join("")}</div>
-     <div class="row end"><button class="btn ghost" data-close>Skip</button></div>`,
-    (_f, submitter) => {
-      if (submitter?.value) setMe(submitter.value);
-      render();
-    },
-  );
-}
-
-function shareDialog(fresh) {
-  const url = `${location.origin}/t/${state.trip.id}`;
-  const text = `Add your expenses for ${state.trip.name} here: ${url}`;
-  openDialog(
-    `<h2>${fresh ? "Trip created. Share it!" : "Share this trip"}</h2>
-     <p class="muted small">Anyone with this link can view and add expenses. No sign-up needed.</p>
+    `<h2>${fresh ? "Trip created! Invite your friends" : "Invite friends"}</h2>
+     <p class="muted small">Friends open the link, sign up, and pick their name. Only people who join can see this trip.</p>
      <input readonly value="${esc(url)}" id="share-url">
      <div class="row">
        <button class="btn primary" id="copy" type="button">Copy link</button>
        <a class="btn wa" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">WhatsApp</a>
      </div>
-     <div class="row end"><button class="btn ghost" data-close>Done</button></div>`,
+     <div class="row end"><button class="btn ghost small" id="rotate" type="button">Make a new link</button><button class="btn" data-close>Done</button></div>`,
     () => {},
   );
   $("#copy").addEventListener("click", async () => {
     try {
-      if (navigator.share) await navigator.share({ title: state.trip.name, text, url });
+      if (navigator.share && matchMedia("(pointer: coarse)").matches) await navigator.share({ title: state.trip.name, text, url });
       else await navigator.clipboard.writeText(url), toast("Link copied");
     } catch {
       $("#share-url").select();
     }
+  });
+  $("#rotate").addEventListener("click", async () => {
+    if (!confirm("Make a new invite link? The old link will stop working.")) return;
+    if (await mutate("POST", "/invite", {}, "New link ready")) inviteDialog(false);
   });
 }
 
@@ -374,113 +701,353 @@ function memberDialog(m) {
     `<h2>Edit ${esc(m.name)}</h2>
      <div class="stack">
        <label>Name <input name="name" value="${esc(m.name)}" required maxlength="40"></label>
-       <label>UPI ID <input name="upi" value="${esc(m.upi ?? "")}" maxlength="120" placeholder="name@okicici" autocapitalize="off"></label>
+       <label>UPI ID <input name="upi" value="${esc(m.upi ?? "")}" maxlength="120" placeholder="name@okicici" autocapitalize="off" inputmode="email"></label>
      </div>
      <div class="row end"><button class="btn ghost" data-close>Cancel</button><button class="btn primary">Save</button></div>`,
-    async (f) => {
-      const old = m.name;
-      const ok = await mutate("PATCH", `/members/${m.id}`, { name: f.get("name"), upi: f.get("upi") }, "Saved");
-      if (ok && getMe() === old) setMe(String(f.get("name")).trim());
-      return ok;
+    (f) => mutate("PATCH", `/members/${m.id}`, { name: f.get("name"), upi: f.get("upi") }, "Saved"),
+  );
+}
+
+function recordDialog(from, to, amount) {
+  if (state.members.length < 2) return toast("Add someone else to the trip first", true);
+  const opts = (sel) => state.members.map((m) => `<option value="${m.id}" ${m.id === sel ? "selected" : ""}>${esc(m.name)}${m.id === state.me ? " (you)" : ""}</option>`).join("");
+  openDialog(
+    `<h2>Record a payment</h2>
+     <div class="stack">
+       <div class="row two"><label>From <select name="from">${opts(from)}</select></label><label>To <select name="to">${opts(to)}</select></label></div>
+       <label>Amount (${esc(state.trip.currency)}) <input name="amount" data-num="8" inputmode="decimal" required value="${amount ? plain(amount) : ""}" placeholder="0" autocomplete="off"></label>
+       <label>Date <input name="date" type="date" value="${today()}" max="${today()}"></label>
+     </div>
+     <div class="row end"><button class="btn ghost" data-close>Cancel</button><button class="btn primary">Save payment</button></div>`,
+    (f) => {
+      const minor = toMinor(f.get("amount"));
+      if (!(minor > 0)) return toast("Enter an amount above 0", true), false;
+      if (f.get("from") === f.get("to")) return toast("Pick two different people", true), false;
+      return mutate("POST", "/payments", { from: Number(f.get("from")), to: Number(f.get("to")), amount: f.get("amount"), date: f.get("date") }, "Payment recorded");
     },
   );
 }
 
 function paymentDialog(e) {
   openDialog(
-    `<h2>${esc(nameOf(e.paidBy))} paid ${esc(nameOf(e.shares[0]?.memberId))}</h2>
+    `<h2>${esc(nameOf(e.payers[0]?.memberId))} paid ${esc(nameOf(e.shares[0]?.memberId))}</h2>
      <p class="amt big">${money(e.amount)}</p><p class="muted small">${niceDate(e.date)}</p>
      <div class="row end"><button class="btn danger" value="delete">Delete payment</button><button class="btn ghost" data-close>Close</button></div>`,
-    async () => (confirm("Delete this payment?") ? mutate("DELETE", `/payments/${e.id}`, {}, "Payment deleted") : false),
+    async () => (confirm("Delete this payment?") ? mutate("DELETE", `/payments/${e.id}`, undefined, "Payment deleted") : false),
   );
 }
 
+function detailDialog(e) {
+  const [icon, label] = CATEGORIES[e.category] ?? CATEGORIES.other;
+  const modeText = { equal: "equally", exact: "by amounts", percent: "by percentage", shares: "by shares" }[e.splitMode] ?? "";
+  openDialog(
+    `<div class="detail-head"><span class="cat big">${icon}</span><div><h2>${esc(e.description)}</h2><p class="muted small">${label} · ${niceDate(e.date)}</p></div></div>
+     <p class="amt big">${money(e.amount)}</p>
+     <h3>Paid by</h3>
+     <ul class="list compact">${e.payers.map((p) => `<li class="spread"><span class="flow">${avatar(nameOf(p.memberId), p.memberId, "sm")} ${esc(nameOf(p.memberId))}</span><b>${money(p.amount)}</b></li>`).join("")}</ul>
+     <h3>Split ${modeText}</h3>
+     <ul class="list compact">${e.shares
+       .map((s) => {
+         const extra = e.splitMode === "percent" ? `${hundredths(s.weight)}% · ` : e.splitMode === "shares" ? `${hundredths(s.weight)} share${s.weight === 100 ? "" : "s"} · ` : "";
+         return `<li class="spread"><span class="flow">${avatar(nameOf(s.memberId), s.memberId, "sm")} ${esc(nameOf(s.memberId))}</span><span><span class="muted small">${extra}</span><b>${money(s.amount)}</b></span></li>`;
+       })
+       .join("")}</ul>
+     ${e.note ? `<h3>Note</h3><p>${esc(e.note)}</p>` : ""}
+     <h3>Bill photos</h3>
+     <div class="thumbs">${e.receipts
+       .map((r) => `<span class="thumb"><a href="${tripPath(`/receipts/${r}`)}" target="_blank" rel="noopener"><img src="${tripPath(`/receipts/${r}`)}" alt="Bill photo" loading="lazy"></a><button type="button" class="x" data-del-photo="${r}" aria-label="Remove photo">✕</button></span>`)
+       .join("")}
+       ${e.receipts.length < 3 ? `<label class="add-photo">📷<span>Add photo</span><input type="file" accept="image/*" id="photo" hidden></label>` : ""}</div>
+     <div class="row end"><button class="btn danger" value="delete">Delete</button><button class="btn ghost" data-close>Close</button><button class="btn primary" value="edit">Edit</button></div>`,
+    async (_f, submitter) => {
+      if (submitter?.value === "edit") {
+        expenseDialog(e);
+        return;
+      }
+      if (submitter?.value === "delete") return confirm(`Delete “${e.description}”?`) ? mutate("DELETE", `/expenses/${e.id}`, undefined, "Deleted") : false;
+    },
+  );
+  const refresh = () => {
+    const fresh = state.entries.find((x) => x.id === e.id);
+    if (fresh) detailDialog(fresh);
+  };
+  $("#photo")?.addEventListener("change", async (ev) => {
+    const file = ev.target.files[0];
+    if (file && (await uploadPhoto(e.id, file))) refresh();
+  });
+  $$("[data-del-photo]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (confirm("Remove this bill photo?") && (await mutate("DELETE", `/receipts/${b.dataset.delPhoto}`, undefined, "Photo removed"))) refresh();
+    }),
+  );
+}
+
+/** Shrinks a photo on the phone (max 1600px, JPEG) before upload, so it's quick and small. */
+async function compress(file) {
+  if (!/^image\//.test(file.type)) throw new Error("Pick a photo (JPG, PNG or similar)");
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  if (!bitmap) throw new Error("That photo couldn't be read. Try a JPG or PNG.");
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  for (const q of [0.8, 0.65, 0.5]) {
+    const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", q));
+    if (blob && blob.size <= 1_400_000) return blob;
+  }
+  throw new Error("That photo is too big even after shrinking it");
+}
+
+async function uploadPhoto(entryId, file) {
+  try {
+    toast("Uploading photo…");
+    const blob = await compress(file);
+    const res = await fetch(tripPath(`/expenses/${entryId}/receipts`), { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Upload failed");
+    state = data;
+    render();
+    toast("Photo attached");
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    return false;
+  }
+}
+
 function expenseDialog(e) {
-  const me = state.members.find((m) => m.name === getMe());
-  const payer = e?.paidBy ?? me?.id ?? state.members[0]?.id;
-  const exact = e?.splitMode === "exact";
+  const editing = Boolean(e);
+  const mode0 = e?.splitMode ?? "equal";
+  const payers0 = e?.payers ?? [{ memberId: state.me, amount: 0 }];
+  const multi0 = payers0.length > 1;
   const inSplit = new Set(e ? e.shares.map((s) => s.memberId) : state.members.map((m) => m.id));
-  const shareOf = (id) => e?.shares.find((s) => s.memberId === id)?.amount ?? 0;
-  const today = new Date().toISOString().slice(0, 10);
+  const val = (id) => {
+    const s = e?.shares.find((x) => x.memberId === id);
+    if (!s) return mode0 === "shares" && !e ? "1" : "";
+    return mode0 === "exact" ? plain(s.amount) : mode0 === "equal" ? "" : hundredths(s.weight);
+  };
 
   openDialog(
-    `<h2>${e ? "Edit expense" : "Add expense"}</h2>
+    `<h2>${editing ? "Edit expense" : "Add expense"}</h2>
      <div class="stack">
-       <label>What for? <input name="description" required maxlength="100" value="${esc(e?.description ?? "")}" placeholder="Dinner at Thalassa" autocomplete="off"></label>
+       <label>What was it for? <input name="description" required maxlength="100" value="${esc(e?.description ?? "")}" placeholder="Dinner at the beach shack" autocomplete="off"></label>
+       <div class="cats" role="radiogroup" aria-label="Category">${Object.entries(CATEGORIES)
+         .map(([k, [icon, label]]) => `<label class="chip"><input type="radio" name="category" value="${k}" ${(e?.category ?? "other") === k ? "checked" : ""}><span>${icon} ${label}</span></label>`)
+         .join("")}</div>
        <div class="row two">
-         <label>Amount (${esc(state.trip.currency)}) <input name="amount" required inputmode="decimal" value="${e ? plain(e.amount) : ""}" placeholder="0" autocomplete="off"></label>
-         <label>Date <input name="date" type="date" value="${e?.date ?? today}"></label>
+         <label>Amount (${esc(state.trip.currency)}) <input name="amount" class="amount-input" data-num="8" required inputmode="decimal" value="${e ? plain(e.amount) : ""}" placeholder="0" autocomplete="off"></label>
+         <label>Date <input name="date" type="date" value="${e?.date ?? today()}" max="${today()}"></label>
        </div>
-       <label>Paid by <select name="paidBy">${state.members.map((m) => `<option value="${m.id}" ${m.id === payer ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
+
        <fieldset>
-         <legend>Split</legend>
-         <div class="seg">
-           <label><input type="radio" name="mode" value="equal" ${exact ? "" : "checked"}> Equally</label>
-           <label><input type="radio" name="mode" value="exact" ${exact ? "checked" : ""}> By amount</label>
-         </div>
-         <ul class="split" id="split">${state.members
-           .map((m) => `<li><label class="chk"><input type="checkbox" name="m" value="${m.id}" ${inSplit.has(m.id) ? "checked" : ""}> ${esc(m.name)}</label>
-             <span class="each muted small" data-each="${m.id}"></span>
-             <input class="exact" name="x${m.id}" inputmode="decimal" value="${exact && shareOf(m.id) ? plain(shareOf(m.id)) : ""}" placeholder="0" aria-label="${esc(m.name)} share"></li>`)
+         <legend>Paid by</legend>
+         <div class="choices chips" id="payer-one">${state.members
+           .map((m) => `<label class="chip"><input type="radio" name="paidBy" value="${m.id}" ${payers0[0].memberId === m.id ? "checked" : ""}><span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}</span></label>`)
+           .join("")}</div>
+         <label class="switch"><input type="checkbox" name="multi" ${multi0 ? "checked" : ""}> More than one person paid</label>
+         <ul class="rows" id="payer-many">${state.members
+           .map((m) => {
+             const v = payers0.find((p) => p.memberId === m.id)?.amount;
+             return `<li><span>${esc(m.name)}</span><input name="p${m.id}" data-num="8" inputmode="decimal" placeholder="0" value="${multi0 && v ? plain(v) : ""}" aria-label="${esc(m.name)} paid"></li>`;
+           })
            .join("")}</ul>
-         <p class="muted small" id="split-note"></p>
+         <p class="hint" id="payer-note"></p>
        </fieldset>
+
+       <fieldset>
+         <legend>Who's in, and how to split</legend>
+         <div class="seg" role="radiogroup" aria-label="Split type">${[["equal", "Equally"], ["exact", "Amounts"], ["percent", "%"], ["shares", "Shares"]]
+           .map(([k, l]) => `<label><input type="radio" name="mode" value="${k}" ${mode0 === k ? "checked" : ""}><span>${l}</span></label>`)
+           .join("")}</div>
+         <div class="row quick"><button type="button" class="btn small ghost" id="all">Everyone</button><button type="button" class="btn small ghost" id="none">No one</button></div>
+         <ul class="rows split" id="split">${state.members
+           .map(
+             (m) => `<li data-m="${m.id}"><label class="who"><input type="checkbox" name="in" value="${m.id}" ${inSplit.has(m.id) ? "checked" : ""}> <span>${esc(m.name)}</span></label>
+               <span class="each muted small" data-each="${m.id}"></span>
+               <span class="wbox"><input class="w" name="w${m.id}" data-num="${mode0 === "percent" ? 3 : 8}" inputmode="decimal" placeholder="0" value="${val(m.id)}" aria-label="${esc(m.name)}"><i class="unit"></i></span></li>`,
+           )
+           .join("")}</ul>
+         <p class="hint" id="split-note"></p>
+       </fieldset>
+
+       <label>Note <span class="muted small">optional</span><textarea name="note" rows="2" maxlength="300">${esc(e?.note ?? "")}</textarea></label>
+       ${editing ? `<p class="muted small">Add or remove bill photos from the expense's details.</p>` : `<label class="add-photo wide">📷 <span id="photo-label">Attach bill photo (optional)</span><input type="file" name="photo" accept="image/*" hidden></label>`}
      </div>
-     <div class="row end">
-       ${e ? `<button class="btn danger" value="delete" formnovalidate>Delete</button>` : ""}
+     <div class="row end sticky">
        <button class="btn ghost" data-close>Cancel</button>
-       <button class="btn primary" value="save">${e ? "Save" : "Add"}</button>
+       <button class="btn primary" value="save">${editing ? "Save changes" : "Add expense"}</button>
      </div>`,
-    async (f, submitter) => {
-      if (submitter?.value === "delete") {
-        return confirm(`Delete “${e.description}”?`) ? mutate("DELETE", `/expenses/${e.id}`, {}, "Deleted") : false;
-      }
+    async (f) => {
+      const total = toMinor(f.get("amount"));
+      if (!String(f.get("description")).trim()) return toast("What was it for?", true), false;
+      if (!(total > 0) || total > MAX_AMOUNT * 100) return toast("Enter an amount above 0, numbers only", true), false;
+      const v = check();
+      if (v.error) return toast(v.error, true), false;
+      const body = { description: f.get("description"), amount: f.get("amount"), category: f.get("category") ?? "other", date: f.get("date"), note: f.get("note") };
+      if (f.get("multi")) body.payers = state.members.map((m) => ({ memberId: m.id, amount: f.get(`p${m.id}`) || "" })).filter((p) => p.amount);
+      else body.paidBy = Number(f.get("paidBy"));
       const mode = f.get("mode");
-      const body = { description: f.get("description"), amount: f.get("amount"), paidBy: Number(f.get("paidBy")), date: f.get("date") };
-      if (mode === "exact") {
-        const amounts = {};
-        for (const m of state.members) amounts[m.id] = String(f.get(`x${m.id}`) || "");
-        body.split = { mode, amounts };
-      } else body.split = { mode, members: f.getAll("m").map(Number) };
-      const ok = e ? await mutate("PUT", `/expenses/${e.id}`, body, "Saved") : await mutate("POST", "/expenses", body, "Added");
-      if (ok && !e) tab = "expenses";
+      const inIds = f.getAll("in").map(Number);
+      body.split = mode === "equal" ? { mode, members: inIds } : { mode, values: Object.fromEntries(inIds.map((id) => [id, f.get(`w${id}`) || ""])) };
+      if (editing) return mutate("PUT", `/expenses/${e.id}`, body, "Saved");
+      const before = new Set(state.entries.map((x) => x.id));
+      const ok = await mutate("POST", "/expenses", body, "Expense added");
+      const photo = f.get("photo");
+      if (ok && photo && photo.size) {
+        const created = state.entries.find((x) => !before.has(x.id) && x.kind === "expense");
+        if (created) await uploadPhoto(created.id, photo);
+      }
+      if (ok) {
+        tab = "expenses";
+        render();
+      }
       return ok;
     },
+    { wide: true },
   );
 
   const form = $("#dlg-form");
-  const update = () => {
-    const mode = form.mode.value;
-    form.classList.toggle("exact-mode", mode === "exact");
-    const total = Math.round(parseFloat(String(form.amount.value).replace(/,/g, "")) * 100) || 0;
-    const note = $("#split-note");
-    if (mode === "equal") {
-      const n = $$("input[name=m]:checked", form).length;
-      $$("[data-each]", form).forEach((s) => {
-        const on = $(`input[name=m][value="${s.dataset.each}"]`, form).checked;
-        s.textContent = on && n ? money(Math.floor(total / n)) : "";
-      });
-      note.textContent = n ? "" : "Pick at least one person.";
-    } else {
-      const sum = state.members.reduce((a, m) => a + (Math.round(parseFloat(String(form[`x${m.id}`].value).replace(/,/g, "")) * 100) || 0), 0);
-      const left = total - sum;
-      note.textContent = left === 0 ? "Adds up ✓" : left > 0 ? `${money(left)} left to assign` : `${money(-left)} over`;
-    }
+
+  // Guess the category from the description until the user picks one.
+  let pickedCat = editing;
+  $$("input[name=category]", form).forEach((r) => r.addEventListener("change", () => (pickedCat = true)));
+  form.description.addEventListener("input", () => {
+    if (pickedCat) return;
+    const hit = GUESS.find(([re]) => re.test(form.description.value));
+    form.querySelector(`input[name=category][value="${hit ? hit[1] : "other"}"]`).checked = true;
+  });
+
+  const setAll = (on) => {
+    $$("input[name=in]", form).forEach((c) => (c.checked = on));
+    if (form.mode.value === "shares") $$("input.w", form).forEach((i) => (i.value = on ? i.value || "1" : ""));
+    check();
   };
-  form.oninput = update;
-  update();
+  $("#all", form).addEventListener("click", () => setAll(true));
+  $("#none", form).addEventListener("click", () => setAll(false));
+  // Typing a value for someone includes them; unticking clears their value.
+  $$("#split li", form).forEach((li) => {
+    const box = $("input[name=in]", li);
+    const w = $("input.w", li);
+    w.addEventListener("input", () => {
+      if (w.value && !box.checked) box.checked = true;
+    });
+    box.addEventListener("change", () => {
+      if (!box.checked) w.value = "";
+      else if (form.mode.value === "shares" && !w.value) w.value = "1";
+    });
+  });
+  form.querySelector("input[name=photo]")?.addEventListener("change", (ev) => {
+    $("#photo-label").textContent = ev.target.files[0] ? `📎 ${ev.target.files[0].name}` : "Attach bill photo (optional)";
+  });
+
+  let lastMode = mode0;
+  function check() {
+    const total = toMinor(form.amount.value) || 0;
+    const multi = form.multi.checked;
+    const mode = form.mode.value;
+    form.classList.toggle("multi", multi);
+    form.classList.toggle("mode-equal", mode === "equal");
+    if (mode !== lastMode) {
+      // New split type: start fresh, with 1 share each for "Shares".
+      $$("#split li", form).forEach((li) => {
+        const on = $("input[name=in]", li).checked;
+        const w = $("input.w", li);
+        w.value = mode === "shares" && on ? "1" : "";
+        w.dataset.num = mode === "percent" ? "3" : "8";
+      });
+      lastMode = mode;
+    }
+    $$("#split .unit", form).forEach((u) => (u.textContent = mode === "percent" ? "%" : mode === "shares" ? "×" : ""));
+
+    let error = null;
+    const pn = $("#payer-note", form);
+    if (multi) {
+      const paid = state.members.reduce((t, m) => t + (toMinor(form[`p${m.id}`].value) || 0), 0);
+      const left = total - paid;
+      pn.textContent = !total ? "Enter the total first" : left === 0 ? "✓ Adds up" : left > 0 ? `${money(left)} still to assign` : `${money(-left)} more than the total`;
+      pn.className = "hint " + (left === 0 && total ? "ok" : "warn");
+      if (!paid) error = "Enter how much each person paid";
+      else if (left !== 0) error = "What each person paid must add up to the total";
+    } else pn.textContent = "";
+
+    const ids = state.members.map((m) => m.id);
+    const on = new Set($$("input[name=in]:checked", form).map((c) => Number(c.value)));
+    $$("#split li", form).forEach((li) => li.classList.toggle("off", !on.has(Number(li.dataset.m))));
+    const sn = $("#split-note", form);
+    const each = (id, minor) => ($(`[data-each="${id}"]`, form).textContent = minor != null && total ? money(minor) : "");
+    ids.filter((id) => !on.has(id)).forEach((id) => each(id, null));
+    const inIds = [...on].sort((a, b) => a - b);
+    if (!inIds.length) {
+      sn.textContent = "Tick who's part of this expense";
+      sn.className = "hint warn";
+      return { error: error ?? "Pick at least one person who's part of this expense" };
+    }
+    if (mode === "equal") {
+      const parts = allocate(total, inIds.map(() => 1));
+      inIds.forEach((id, i) => each(id, parts[i]));
+      const n = inIds.length;
+      sn.textContent = `${n === ids.length ? "Everyone" : `${n} of ${ids.length} people`}${total ? ` · ${money(parts[parts.length - 1])} each` : ""}`;
+      sn.className = "hint";
+      return { error };
+    }
+    const weights = inIds.map((id) => (mode === "exact" ? toMinor : toWeight)(form[`w${id}`].value || "0") || 0);
+    const sum = weights.reduce((t, w) => t + w, 0);
+    if (mode === "exact") {
+      inIds.forEach((id) => each(id, null));
+      const left = total - sum;
+      sn.textContent = !total ? "Enter the total first" : left === 0 ? "✓ Adds up" : left > 0 ? `${money(left)} still to assign` : `${money(-left)} more than the total`;
+      sn.className = "hint " + (left === 0 && total ? "ok" : "warn");
+      if (left !== 0) error ??= left > 0 ? `${money(left)} of the total isn't assigned to anyone` : "The split is more than the total";
+    } else if (mode === "percent") {
+      const parts = allocate(total, weights);
+      inIds.forEach((id, i) => each(id, weights[i] ? parts[i] : null));
+      const left = 100_00 - sum;
+      sn.textContent = left === 0 ? "✓ Adds up to 100%" : left > 0 ? `${hundredths(left)}% still to assign` : `${hundredths(-left)}% over 100%`;
+      sn.className = "hint " + (left === 0 ? "ok" : "warn");
+      if (left !== 0) error ??= "Percentages must add up to 100%";
+    } else {
+      const parts = allocate(total, weights);
+      inIds.forEach((id, i) => each(id, weights[i] ? parts[i] : null));
+      sn.textContent = sum ? `${hundredths(sum)} shares in total` : "Give each person a number of shares, like 1 or 2";
+      sn.className = "hint " + (sum ? "" : "warn");
+      if (!sum) error ??= "Give at least one person a share";
+    }
+    return { error };
+  }
+  form.oninput = check;
+  form.onchange = check;
+  check();
+}
+
+/** Same largest-remainder split as the server, for live previews. */
+function allocate(total, weights) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  if (!sum) return weights.map(() => 0);
+  const raw = weights.map((w) => (total * w) / sum);
+  const parts = raw.map(Math.floor);
+  let left = total - parts.reduce((a, b) => a + b, 0);
+  const order = raw.map((r, i) => [r - Math.floor(r), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let k = 0; left > 0; k++, left--) parts[order[k % order.length][1]]++;
+  return parts;
 }
 
 // ---------- boot ----------
 
 document.addEventListener("click", (e) => {
   const a = e.target.closest("a[data-link], a.brand");
-  if (!a || e.metaKey || e.ctrlKey) return;
+  if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
   e.preventDefault();
-  history.pushState(null, "", a.getAttribute("href"));
   tab = "expenses";
-  route();
+  go(a.getAttribute("href"));
 });
 window.addEventListener("popstate", route);
 dlg.addEventListener("click", (e) => e.target === dlg && dlg.close());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state && !dlg.open) call("GET", tripPath()).then((s) => ((state = s), render())).catch(() => {});
+});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 route();

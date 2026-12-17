@@ -33,3 +33,22 @@ test("settleUp clears every balance in at most n-1 payments", () => {
   }
   assert.ok([...net.values()].every((v) => v === 0));
 });
+
+import { allocate, parseWeight } from "../src/money.js";
+
+test("allocate splits by weight and never loses a paisa", () => {
+  assert.deepEqual(allocate(1000, [1, 1, 1]), [334, 333, 333]);
+  assert.deepEqual(allocate(99900, [3333, 3333, 3334]), [33297, 33297, 33306]);
+  for (let t = 1; t < 3000; t += 37) {
+    for (const w of [[1], [1, 2], [150, 100, 7], [3333, 3333, 3334], [1, 0, 5]]) {
+      assert.equal(allocate(t, w).reduce((a, b) => a + b, 0), t);
+    }
+  }
+  assert.equal(allocate(100_000_000_00, [1, 2]).reduce((a, b) => a + b, 0), 100_000_000_00);
+});
+
+test("parseWeight reads percents and shares", () => {
+  assert.equal(parseWeight("12.5%"), 1250);
+  assert.equal(parseWeight("2"), 200);
+  for (const bad of ["abc", "-1", "1.234", ""]) assert.equal(parseWeight(bad), null, bad);
+});

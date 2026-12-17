@@ -1,22 +1,23 @@
 // Cloudflare entry point. Pages in public/ are served by Cloudflare directly;
-// only /api/* and /healthz reach this code. All trips live in one SQLite-backed
+// only /api/* and /healthz reach this code. All data lives in one SQLite-backed
 // Durable Object, so storage is persistent and reads are always up to date.
 import { DurableObject } from "cloudflare:workers";
-import { SCHEMA, Store, HttpError } from "./store.js";
-import { createApi, logRequest, parseBody, SECURITY_HEADERS } from "./api.js";
+import { migrate, Store, HttpError } from "./store.js";
+import { createApi, logRequest, parseBody, SECURITY_HEADERS, MAX_JSON, MAX_UPLOAD } from "./api.js";
+import { pushBackups, BACKUP_DELAY_MS } from "./backup.js";
 import { log, errorFields } from "./log.js";
 
-const MAX_BODY = 64 * 1024;
-
-/** Gives Store the same prepare/get/all/run shape it gets from node:sqlite. */
+/** Gives Store the same exec/prepare/transaction shape it gets from node:sqlite. */
 function adapt(storage) {
   const { sql } = storage;
+  const bind = (args) => args.map((v) => (v instanceof Uint8Array ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : v));
   return {
+    exec: (text) => void sql.exec(text),
     prepare: (text) => ({
-      get: (...args) => sql.exec(text, ...args).toArray()[0],
-      all: (...args) => sql.exec(text, ...args).toArray(),
+      get: (...args) => sql.exec(text, ...bind(args)).toArray()[0],
+      all: (...args) => sql.exec(text, ...bind(args)).toArray(),
       run: (...args) => {
-        sql.exec(text, ...args).toArray();
+        sql.exec(text, ...bind(args)).toArray();
         return { lastInsertRowid: sql.exec("SELECT last_insert_rowid() AS id").one().id };
       },
     }),
@@ -30,42 +31,69 @@ const json = (status, data) =>
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...SECURITY_HEADERS },
   });
 
-async function readBody(request) {
-  if (Number(request.headers.get("content-length")) > MAX_BODY) throw new HttpError(413, "Request too large");
+async function readLimited(request, max) {
+  if (Number(request.headers.get("content-length")) > max) throw new HttpError(413, "Request too large");
   const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > MAX_BODY) throw new HttpError(413, "Request too large");
-  return parseBody(new TextDecoder().decode(bytes));
+  if (bytes.byteLength > max) throw new HttpError(413, "Request too large");
+  return new Uint8Array(bytes);
 }
 
 export class Trips extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    ctx.storage.sql.exec(SCHEMA);
-    this.store = new Store(adapt(ctx.storage));
+    this.env = env;
+    const db = adapt(ctx.storage);
+    migrate(db);
+    this.store = new Store(db);
     this.api = createApi(this.store);
   }
 
   async fetch(request) {
     const start = Date.now();
     const { method } = request;
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
     if (path === "/healthz") return json(200, { ok: this.store.ping() });
 
     const ctx = { id: request.headers.get("cf-ray") ?? crypto.randomUUID(), trip: undefined };
     let res;
     try {
-      const ip = request.headers.get("cf-connecting-ip") ?? "local";
-      const out = await this.api({ method, path, ip, readBody: () => readBody(request), ctx });
-      res = out.text === undefined ? json(out.status, out.data) : new Response(out.text, { status: out.status, headers: out.headers });
+      const out = await this.api({
+        method,
+        path,
+        ip: request.headers.get("cf-connecting-ip") ?? "local",
+        header: (name) => request.headers.get(name),
+        readBody: async () => parseBody(new TextDecoder().decode(await readLimited(request, MAX_JSON))),
+        readBytes: () => readLimited(request, MAX_UPLOAD),
+        secure: url.protocol === "https:",
+        ctx,
+      });
+      if (out.body !== undefined) {
+        res = new Response(out.body, { status: out.status, headers: { ...SECURITY_HEADERS, ...out.headers } });
+      } else {
+        res = json(out.status, out.data);
+        for (const c of out.cookies ?? []) res.headers.append("Set-Cookie", c);
+      }
+      if (method !== "GET") await this.scheduleBackup();
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       ctx.reason = err.message;
       if (status === 500) log.error("unhandled error", { reqId: ctx.id, ...errorFields(err) });
-      res = json(status, { error: status === 500 ? "Something went wrong. Try again." : err.message });
+      res = json(status, { error: status === 500 ? "Something went wrong. Try again." : err.message, ...(err.extra ?? {}) });
     }
     res.headers.set("X-Request-Id", ctx.id);
     logRequest({ method, path, status: res.status, ms: Date.now() - start, ctx });
     return res;
+  }
+
+  async scheduleBackup() {
+    if (!this.env.SHEETS_WEBHOOK_URL || !this.store.pendingBackups().length) return;
+    if ((await this.ctx.storage.getAlarm()) == null) await this.ctx.storage.setAlarm(Date.now() + BACKUP_DELAY_MS);
+  }
+
+  // Cloudflare retries a failed alarm automatically with backoff.
+  async alarm() {
+    await pushBackups(this.store, { url: this.env.SHEETS_WEBHOOK_URL, secret: this.env.SHEETS_SECRET ?? "" });
   }
 }
 
