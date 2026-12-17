@@ -1,0 +1,10 @@
+{
+  "name": "SplitnDutch",
+  "short_name": "SplitnDutch",
+  "description": "Split trip expenses with friends. Settle up by UPI.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4efe6",
+  "theme_color": "#0f6b56",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

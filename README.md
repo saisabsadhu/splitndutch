@@ -1,90 +1,67 @@
 # SplitnDutch
 
-**Split bills. Pay by UPI. Stay friends.**
+**Split the trip, not the friendship.**
 
-Free, open-source expense splitting built for India: flatmates, trips, hostels, couples, office chai rounds, weddings. No ads, no daily limits, no premium tier.
+A small, fast Splitwise-style app for trips. No sign-up: create a trip, share one link in the group chat, and everyone adds what they paid. At the end it shows the fewest payments to settle up, with a one-tap **Pay by UPI** button.
 
-## What's in it
+- Split equally (pick who's in) or by exact amounts
+- Edit or delete any expense; record payments ("Mark as paid")
+- Balances, suggested settle-up, CSV export
+- History tab: who added, edited or deleted what, and when
+- Works on any phone; add it to your home screen
 
-| | |
-|---|---|
-| **UPI settle-up** | “You owe Rohan ₹1,250” → *Pay with any UPI app* opens GPay, PhonePe or Paytm with the amount filled in. A QR code covers laptops. Then one tap records the payment. |
-| **Friends without accounts** | Add people by email (they get an invite with their balance waiting) or just by name. Add their email later; if they already have an account, the two are merged. |
-| **WhatsApp-first** | A group invite link to drop in the chat. One-tap WhatsApp payment nudges, plus email reminders (rate-limited, once a day). |
-| **Trip mode** | 32 destinations (Sikkim, Spiti, Meghalaya, Ziro, Hampi, Goa, Ladakh, Bhutan, Bali…), each with a themed group, local currency, trip countdown, budget tracker, fact of the day, lesser-known places nearby, tips and a packing checklist. Public guides live at `/explore`. |
-| **Smart entry** | Calculator amounts (`450+320+90`, `2400/3`) and a category guessed from the description (“Swiggy” → food, “Ola” → transport). |
-| **India-native** | ₹1,23,456 lakh grouping, IST dates, and Indian categories (Chai & snacks, Maid & cook, Rent & PG, Wi-Fi & recharge, Fuel & tolls…). INR default, plus 22 currencies for travel. |
-| **Every split** | Equal, exact, percent, shares; multiple payers; simplify debts per group; repeating rent and bills; comments; CSV export. |
-| **Accounts done properly** | Email confirmation, password reset, invite links, log out everywhere, JSON data export, account deletion (DPDP Act-style erasure), email-notification preferences. |
-| **Launch basics** | Privacy policy, terms, about page, PWA manifest (add to home screen), sitemap and robots, security headers, rate limiting, dark mode, mobile layout. |
+## Why it's fast
 
-## Run it
+- Zero npm dependencies. Plain Node.js 22 (built-in `node:sqlite` and `http`) and one vanilla JS page.
+- Every static file is loaded once and served gzipped from memory with ETags.
+- One API call returns a whole trip; each change returns the updated trip, so the page never makes a second round trip.
+- Typical server time per request is 1 to 3 ms.
 
-Requires Node.js 20+.
+## Run it locally
 
 ```bash
-npm install
-cp .env.example .env.local   # optional for local dev
-npm run dev                  # http://localhost:3000
+npm start          # http://localhost:3000, data in ./data/splitndutch.db
+npm test           # unit + API tests
 ```
 
-With `DEMO_MODE` on (the default in dev), an empty database gets a demo household. Log in as `ananya@splitndutch.app` / `demo1234`, or click **Try the demo**.
+Needs Node.js 22.13 or newer.
 
-Production:
+## Deploy free on Railway
 
-```bash
-npm run build
-DEMO_MODE=0 APP_URL=https://your.domain npm start
-```
+Railway's Free plan ($0, $5 of usage a month, no card) easily covers a trip group.
 
-To put a machine at home on the internet, a tunnel such as Cloudflare Tunnel works well (`cloudflared tunnel --url http://localhost:3000`). Set `APP_URL` to the public address so emails and invite links point to it.
+1. Sign in at [railway.com](https://railway.com) with GitHub.
+2. **New Project → Deploy from GitHub repo →** pick `splitndutch`. Railway reads `railway.json` and builds the `Dockerfile`.
+3. In the service, open the right-click menu on the canvas (or **+ New**) → **Volume**, attach it to the service, mount path **`/data`**. Without a volume, trips are wiped on every redeploy.
+4. **Settings → Networking → Generate Domain** to get a public `*.up.railway.app` link.
 
-## Email (Resend)
+Every push to `main` redeploys automatically. On the Free plan the service sleeps after a few minutes with no traffic, so the first open after a quiet spell takes a second or two; after that it's instant.
 
-1. Create a free account at [resend.com](https://resend.com) and verify your domain.
-2. Set `RESEND_API_KEY`, `EMAIL_FROM` (an address on that domain) and `CONTACT_EMAIL` in `.env.local`.
+### Logs
 
-Without a key, every email (invites, resets, reminders) is printed to the server log, so you can test flows locally.
+Every request is logged as one JSON line (`time, level, message, method, path, status, ms, reqId, trip`), and errors include a short stack. In Railway open the service → **Logs** and filter, for example `@level:error` or `@status:500`. Set `LOG_LEVEL=debug|info|warn|error` to change the volume (default `info`). Each trip also keeps its own human-readable History.
 
-## Data and the ledger mirror
+### Settings
 
-- Live data: one SQLite file, `data/splitndutch.db` (change it with `DATA_DIR`). Schema changes migrate automatically on start; existing data is kept.
-- CSV mirror: one sheet per table in `data/ledger-sheets/`, with amounts in paise/cents. Sessions and one-time tokens are never exported.
+| Variable | Default | |
+|---|---|---|
+| `PORT` | `3000` | set by Railway automatically |
+| `DATA_DIR` | `./data` (`/data` in Docker) | Railway's volume path wins when a volume is attached |
+| `LOG_LEVEL` | `info` | |
 
-```bash
-npm run ledger -- export     # write the CSVs
-npm run ledger -- push       # write, then git commit + push inside LEDGER_DIR
-npm run ledger -- restore    # load CSVs into an empty database
-```
+## Privacy
 
-For automatic backups to a **private** repo, clone it into `LEDGER_DIR` (for example `git clone git@github.com:you/splitndutch-ledger.git data/ledger-sheets`), then set `LEDGER_AUTOSYNC=1` and `LEDGER_GIT_PUSH=1`. The CSVs include password hashes so accounts can be restored, which is why that repo must stay private.
+There are no accounts. Anyone with a trip's link can see and edit it, so share it only with the group. Links are 14 random characters and can't be guessed.
 
-## Tests
-
-```bash
-npm test          # balance maths, money/UPI/CSV helpers, plus an end-to-end run on a throwaway DB
-npm run typecheck
-```
-
-## Project layout
+## Code
 
 ```
-app/              pages (App Router): public site, auth flows, (app)/ logged-in area, api/ exports
-components/       UI (forms, PayPanel, Share, shells)
-lib/
-  balances.ts     who-owes-whom and debt simplification
-  mutations.ts    all writes: accounts, invites, guests, groups, expenses, reminders
-  queries.ts      all reads
-  destinations.ts trip guides (add places here)
-  ledger.ts       CSV mirror, restore and git push
-  email.ts        Resend + dev log fallback
-scripts/          tests and the ledger CLI
+src/server.js   HTTP server, routes, logging, static files
+src/db.js       SQLite schema and all reads/writes
+src/money.js    paise maths: parsing, equal split, balances, settle-up
+src/log.js      JSON logger
+public/         index.html, app.js, style.css (no build step)
+test/           node:test suites
 ```
 
-## Contributing
-
-Issues and pull requests are welcome, especially new destinations in `lib/destinations.ts`. Keep facts verifiable, and phrase permits, fees and visa rules as “check before you go”.
-
-## License
-
-MIT
+The previous Next.js version is in the git history (commit `9c1db0a`).
