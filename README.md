@@ -32,7 +32,7 @@ Railway's Free plan ($0, $5 of usage a month, no card) easily covers a trip grou
 
 1. Sign in at [railway.com](https://railway.com) with GitHub.
 2. **New Project → Deploy from GitHub repo →** pick `splitndutch`. Railway reads `railway.json` and builds the `Dockerfile`.
-3. In the service, open the right-click menu on the canvas (or **+ New**) → **Volume**, attach it to the service, mount path **`/data`**. Without a volume, trips are wiped on every redeploy.
+3. Add a **Volume** to the service (on the project canvas: **+ Create → Volume**, or right-click the service) with mount path **`/data`**. Without a volume, trips are wiped on every redeploy.
 4. **Settings → Networking → Generate Domain** to get a public `*.up.railway.app` link.
 
 Every push to `main` redeploys automatically. On the Free plan the service sleeps after a few minutes with no traffic, so the first open after a quiet spell takes a second or two; after that it's instant.
