@@ -4,11 +4,11 @@
 
 A fast, Splitwise-style web app for trips, built for India (₹, UPI) and free to run.
 
-- **Accounts and private trips.** Sign up with email and password. A trip is visible only to its members; friends join with an invite link and pick their name. The creator can make a new link (the old one stops working) or delete the trip.
+- **Accounts and private trips.** Sign up with a mobile number (or email) and password, or with Google. Profile pictures are shown on trips. A trip is visible only to its members; friends join with an invite link and pick their name. The creator can make a new link (the old one stops working) or delete the trip.
 - **Any split.** For each expense pick who's in, who paid (one person or several, with amounts), and split equally, by exact amounts, by percentage or by shares. Totals are checked live and again on the server, and amounts can only be numbers.
 - **Bill photos.** Attach up to 3 photos per expense; they're shrunk on the phone and stored in the app's database.
-- **Settle up.** Fewest payments to clear everyone, a "Pay by UPI" button when the receiver has a UPI ID, and "Mark as paid".
-- **History, categories, CSV export**, and an optional **Google Sheet backup** of every trip.
+- **Settle up.** Fewest payments to clear everyone. "Settle up" opens Google Pay, PhonePe, Paytm, BHIM (or Android's own UPI app picker) with the receiver's UPI ID and amount filled in, then "Mark as paid" or "Paid in cash". Partial payments work too; the receiver can send a WhatsApp reminder.
+- **History, auto-guessed categories, CSV export**, and an optional **Google Sheet backup** of every trip.
 - **Installable.** Add it to your home screen; it opens like an app and shows the last data when offline.
 
 ## Why it's fast
@@ -68,13 +68,24 @@ Every API request is logged as one JSON line (`time, level, message, method, pat
 
 About 15 seconds after any change, the trip's tab is rewritten in full (people, balances, settle-up and every expense). A deleted trip's tab is renamed "Deleted …". The sheet is a copy: edits there are overwritten.
 
+## "Continue with Google" (optional)
+
+The button appears only once these two secrets are set. Creating them is free.
+
+1. Open <https://console.cloud.google.com/>, create a project (any name).
+2. **APIs & Services → OAuth consent screen**: External, app name "SplitnDutch", your email, then **Publish app** (only basic profile and email are asked for, so no review is needed).
+3. **Credentials → Create credentials → OAuth client ID → Web application**. Add the authorised redirect URI `https://<your-app>/api/auth/google/callback` (for the live app: `https://splitndutch.splitndutch.workers.dev/api/auth/google/callback`).
+4. Save the client ID and secret: `npx wrangler secret put GOOGLE_CLIENT_ID` and `npx wrangler secret put GOOGLE_CLIENT_SECRET` (or `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` env vars on Node).
+
+Signing in with Google whose email matches an existing account links to it; because emails aren't verified at sign-up, that also turns off the old password and signs out old sessions (the user can set a new password from Account). A Google login is also the way back in for someone who forgot their password.
+
 ## Security
 
 - Passwords are hashed with PBKDF2-SHA256 (100k rounds, random salt). Sessions are random tokens in an HttpOnly, SameSite=Lax cookie; only their hash is stored. Changing your password logs out your other devices.
 - Every trip API call checks that you're a member; outsiders get the same "not found" as for a trip that doesn't exist.
 - Writes must be JSON from the app's own origin, and are rate-limited per IP (sign-in attempts more strictly).
 - CSV exports and the Sheet backup neutralise text that a spreadsheet would run as a formula.
-- There is no email-based password reset yet (it would need an email service). If someone forgets their password, they can make a new account and be re-added to the trip.
+- Phone numbers and emails aren't verified (SMS codes cost money). There is no SMS/email password reset; if Google login is set up, it's the way back in for anyone whose Google email matches their account.
 
 ## Code
 

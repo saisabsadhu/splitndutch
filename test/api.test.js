@@ -44,7 +44,7 @@ async function signup(name) {
 
 test("accounts: sign up, log in, wrong password, log out", async () => {
   const anon = client();
-  assert.deepEqual((await anon.call("GET", "/api/me")).data, { user: null, trips: [] });
+  assert.deepEqual((await anon.call("GET", "/api/me")).data, { user: null, trips: [], config: { google: false } });
   assert.equal((await anon.call("POST", "/api/trips", { name: "x" })).status, 401);
 
   const asha = await signup("Asha");
@@ -225,4 +225,26 @@ test("security basics: cross-site posts blocked, bad JSON, pages, health", async
   const cookie = login.headers.get("set-cookie");
   assert.match(cookie, /HttpOnly/);
   assert.match(cookie, /SameSite=Lax/);
+});
+
+test("phone sign-up: Indian numbers in any format, login with phone or email", async () => {
+  const c = client();
+  const phone = `9${String(Date.now()).slice(-9)}`;
+  const r = await c.call("POST", "/api/auth/signup", { phone: `+91 ${phone.slice(0, 5)}-${phone.slice(5)}`, password: "prayer flags", name: "Karma" });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.user.phone, `+91${phone}`);
+  assert.equal(r.data.user.email, null);
+  assert.equal((await client().call("POST", "/api/auth/signup", { phone: `0${phone}`, password: "prayer flags", name: "K2" })).status, 409);
+  assert.equal((await client().call("POST", "/api/auth/signup", { phone: "12345", password: "prayer flags", name: "K3" })).status, 400);
+  assert.equal((await client().call("POST", "/api/auth/signup", { password: "prayer flags", name: "K4" })).status, 400);
+  assert.equal((await client().call("POST", "/api/auth/login", { login: phone, password: "prayer flags" })).status, 200);
+  assert.equal((await client().call("POST", "/api/auth/login", { login: phone, password: "wrong one" })).status, 401);
+  assert.equal((await client().call("POST", "/api/auth/login", { login: "not a phone", password: "prayer flags" })).status, 401);
+
+  // Add an email later; both then work. Can't remove the last way to log in.
+  const email = `karma${Date.now()}@example.com`;
+  assert.equal((await c.call("PATCH", "/api/me", { email })).data.user.email, email);
+  assert.equal((await client().call("POST", "/api/auth/login", { login: email.toUpperCase(), password: "prayer flags" })).status, 200);
+  assert.equal((await c.call("PATCH", "/api/me", { phone: "" })).data.user.phone, null);
+  assert.equal((await c.call("PATCH", "/api/me", { phone: "+44 7700 900123" })).data.user.phone, "+447700900123");
 });

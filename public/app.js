@@ -21,16 +21,17 @@ const CATEGORIES = {
   tickets: ["🎟️", "Tickets"],
   other: ["🧾", "Other"],
 };
+// Guessed from the description as you type. Order matters: the first match wins.
 const GUESS = [
-  [/dinner|lunch|breakfast|food|swiggy|zomato|cafe|café|restaurant|dhaba|thali|pizza|biryani|snack|chai|tea|coffee|maggi|momo/i, "food"],
-  [/hotel|hostel|stay|room|airbnb|homestay|villa|resort|camp|tent|oyo/i, "stay"],
-  [/cab|taxi|uber|ola|rapido|bus|train|flight|auto|metro|scooty|scooter|bike|ferry|toll|parking|car\b/i, "travel"],
-  [/beer|wine|bar\b|pub|drinks|alcohol|vodka|whisky|rum|shots/i, "drinks"],
-  [/petrol|diesel|fuel|cng/i, "fuel"],
-  [/ticket|entry|pass\b|museum|fort|permit/i, "tickets"],
-  [/grocer|supermarket|dmart|blinkit|zepto|bigbasket|water|fruits/i, "groceries"],
-  [/shop|market|souvenir|gift|clothes/i, "shopping"],
-  [/trek|rafting|paragliding|scuba|diving|safari|party|club|game|activity|tour|guide|boat/i, "fun"],
+  [/petrol|diesel|fuel|cng|\bev charg|charging/i, "fuel"],
+  [/beer|wine|\bbar\b|pub|drinks?\b|alcohol|vodka|whisky|whiskey|rum\b|shots|chhaang|chang\b|tongba|liquor|theka|hookah/i, "drinks"],
+  [/hotel|hostel|\bstay|room\b|rooms|airbnb|homestay|home stay|villa|resort|camp|tent|oyo|lodge|guest ?house|dorm|check.?in|zostel|booking\.com|mmt|makemytrip/i, "stay"],
+  [/permit|\bilp\b|rap\b|\bpap\b|entry|ticket|museum|monastery|gompa|fort\b|ropeway|cable car|\bzoo\b|park fee|nathu ?la|tsomgo|changu|gurudongmar|yumthang|zero point|pass\b|toll plaza/i, "tickets"],
+  [/cab|taxi|uber|ola\b|rapido|\bbus\b|train|irctc|flight|indigo|vistara|air ?india|spicejet|airport|\bauto\b|metro|scooty|scooter|bike|ferry|toll|parking|car\b|jeep|sumo|innova|shared|driver|bagdogra|njp|siliguri|transfer|fare/i, "travel"],
+  [/dinner|lunch|breakfast|brunch|food|meal|swiggy|zomato|cafe|café|restaurant|dhaba|thali|pizza|burger|biryani|snack|chai|\btea\b|coffee|maggi|momo|thukpa|thenthuk|sha ?phaley|phagshapa|gundruk|sel roti|chowmein|noodles|dumpling|paratha|dosa|idli|bakery|dessert|ice ?cream|sweets|juice|dal|rice/i, "food"],
+  [/grocer|supermarket|dmart|blinkit|zepto|instamart|bigbasket|water bottle|bisleri|\bwater\b|fruits|vegetables|kirana|provision|chips|biscuits/i, "groceries"],
+  [/trek|rafting|paragliding|scuba|diving|safari|yak ride|yak|party|club|game|activity|tour\b|guide|boat|spa|massage|show|concert|movie|cinema|zipline|camping gear|rent/i, "fun"],
+  [/shop|market|mall|souvenir|gift|clothes|shawl|jacket|thangka|prayer flag|handicraft|amazon|flipkart|myntra|shoes|sim card|recharge/i, "shopping"],
 ];
 const MAX_AMOUNT = 10_00_00_000; // ₹10 crore, in rupees
 
@@ -85,6 +86,29 @@ function numberOnly(input) {
 }
 const wireNumbers = (root) => $$("input[data-num]", root).forEach(numberOnly);
 
+/** Adds a Show/Hide button to every password box inside root. */
+function wirePasswords(root = document) {
+  $$("input[type=password]:not([data-eye])", root).forEach((input) => {
+    input.dataset.eye = "1";
+    const wrap = document.createElement("span");
+    wrap.className = "pw";
+    input.replaceWith(wrap);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "eye";
+    btn.textContent = "Show";
+    btn.setAttribute("aria-label", "Show password");
+    btn.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "Hide" : "Show";
+      btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      input.focus();
+    });
+    wrap.append(input, btn);
+  });
+}
+
 function toast(msg, bad = false) {
   const t = $("#toast");
   // A modal dialog covers everything else, so show the toast inside it when one is open.
@@ -115,7 +139,8 @@ function ago(iso) {
 }
 
 const COLORS = ["#0f6b56", "#d9861c", "#5f259f", "#b23a1d", "#1f6fb2", "#7a8a1a", "#c2185b", "#00838f", "#6d4c41", "#455a64"];
-function avatar(name, id, size = "") {
+function avatar(name, id, size = "", photo = null) {
+  if (photo) return `<img class="av ${size}" src="${esc(photo)}" alt="" loading="lazy">`;
   const initials = String(name).split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   return `<span class="av ${size}" data-c="${(id ?? 0) % COLORS.length}" aria-hidden="true">${esc(initials)}</span>`;
 }
@@ -175,6 +200,7 @@ async function route() {
       const data = await call("GET", "/api/me");
       me = data.user;
       myTrips = data.trips;
+      route.config = data.config ?? {};
     } catch (err) {
       app.innerHTML = `<section class="card pad center"><h2>Can't reach SplitnDutch</h2><p class="muted">${esc(err.message)}</p><button class="btn primary" id="retry">Try again</button></section>`;
       $("#retry").onclick = () => route();
@@ -184,9 +210,11 @@ async function route() {
   }
   renderBar();
   window.scrollTo(0, 0);
+  document.body.classList.toggle("landing", !me && path === "/");
   if (path === "/login" || path === "/signup") return me ? go(nextPath()) : renderAuth(path === "/signup");
   // New visitors (and invited friends) most likely need an account; links to a trip suggest they have one.
-  if (!me) return go((path === "/" || path.startsWith("/join/") ? "/signup" : "/login") + (path !== "/" ? "?next=" + encodeURIComponent(path) : ""));
+  if (!me && path === "/") return renderLanding();
+  if (!me) return go((path.startsWith("/join/") ? "/signup" : "/login") + "?next=" + encodeURIComponent(path));
   if (path === "/account") return renderAccount();
   let m = path.match(/^\/join\/([A-Za-z0-9]+)/);
   if (m) return renderJoin(m[1]);
@@ -201,49 +229,77 @@ const nextPath = () => {
 };
 
 function renderBar() {
-  $("#me").innerHTML = me ? `<a href="/account" data-link class="who-link">${avatar(me.name, me.id, "sm")}<span>${esc(me.name.split(" ")[0])}</span></a>` : "";
+  $("#me").innerHTML = me ? `<a href="/account" data-link class="who-link">${avatar(me.name, me.id, "sm", myPhoto())}<span>${esc(me.name.split(" ")[0])}</span></a>` : "";
   paintAvatars($("#me"));
 }
 
 // ---------- auth ----------
 
+const GOOGLE_SVG = `<svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
+const googleOn = () => Boolean(route.config?.google);
+const looksLikePhone = (v) => /^\+?[\d\s\-()]{8,20}$/.test(String(v).trim());
+
 function renderAuth(signup) {
   document.title = (signup ? "Sign up" : "Log in") + " · SplitnDutch";
   state = null;
   const joining = nextPath().startsWith("/join/");
+  const oauthError = new URLSearchParams(location.search).get("error");
+  let useEmail = false;
   app.innerHTML = `
-    <section class="hero">
-      <h1>Split the trip,<br>not the friendship.</h1>
-      <p class="muted">Add expenses as you go, split them any way you like, and settle up by UPI at the end.</p>
+    <section class="auth-hero">
+      ${MOUNTAINS}
+      <h1>${signup ? "Start your trip kitty" : "Welcome back"}</h1>
+      <p>${joining ? "Your friends are waiting. " : ""}${signup ? "Free, private, and done in 20 seconds." : "Pick up where you left off."}</p>
     </section>
     <form class="card pad stack auth" id="auth" novalidate>
-      ${joining ? `<p class="pill">You've been invited to a trip. ${signup ? "Sign up" : "Log in"} to join it.</p>` : ""}
-      <h2>${signup ? "Create your account" : "Welcome back"}</h2>
+      ${joining ? `<p class="pill">🎒 You've been invited to a trip. ${signup ? "Sign up" : "Log in"} to join it.</p>` : ""}
+      ${googleOn() ? `<a class="btn google big" href="/api/auth/google?next=${encodeURIComponent(nextPath())}">${GOOGLE_SVG}<span>Continue with Google</span></a><div class="or"><span>or</span></div>` : ""}
       ${signup ? `<label>Your name <input name="name" required maxlength="40" autocomplete="given-name" placeholder="What friends call you"></label>` : ""}
-      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email" inputmode="email" autocapitalize="off"></label>
+      ${signup
+        ? `<label id="id-label"><span id="id-text">Mobile number</span>
+             <span class="tel-wrap" id="tel-wrap"><span class="cc">+91</span><input name="phone" type="tel" required maxlength="20" autocomplete="tel-national" inputmode="tel" placeholder="98765 43210"></span>
+             <input name="email" type="email" maxlength="254" autocomplete="email" inputmode="email" autocapitalize="off" hidden placeholder="you@gmail.com"></label>
+           <button type="button" class="linkish small" id="swap">Use email instead</button>`
+        : `<label>Mobile number or email <input name="login" required maxlength="254" autocomplete="username" autocapitalize="off" placeholder="98765 43210 or you@gmail.com"></label>`}
       <label>Password <input name="password" type="password" required minlength="8" maxlength="200" autocomplete="${signup ? "new-password" : "current-password"}" placeholder="${signup ? "At least 8 characters" : ""}"></label>
-      <p class="err" id="auth-err" role="alert"></p>
-      <button class="btn primary big">${signup ? "Sign up" : "Log in"}</button>
-      <p class="center muted small">${signup ? "Already have an account?" : "New here?"} <a href="/${signup ? "login" : "signup"}${esc(location.search)}" data-link>${signup ? "Log in" : "Create an account"}</a></p>
-    </form>
-    <ul class="features">
-      <li><span>🔒</span><div><b>Private trips.</b> Only people you invite can see them.</div></li>
-      <li><span>➗</span><div><b>Any split.</b> Equal, exact amounts, percentages or shares, with one or more payers.</div></li>
-      <li><span>📷</span><div><b>Bills & backup.</b> Attach bill photos and export to a spreadsheet anytime.</div></li>
-    </ul>`;
+      <p class="err" id="auth-err" role="alert">${esc(oauthError ?? "")}</p>
+      <button class="btn primary big">${signup ? "Create account" : "Log in"}</button>
+      ${signup ? `<p class="muted tiny center">No OTPs, no spam. Your number is only used to log in.</p>` : `<p class="muted tiny center">Forgot your password? ${googleOn() ? "Use <b>Continue with Google</b> with the same email, or ask" : "Ask"} the trip creator to add you again under a new account.</p>`}
+      <p class="center muted small">${signup ? "Already have an account?" : "New here?"} <a href="/${signup ? "login" : "signup"}${esc(location.search.replace(/([?&])error=[^&]*&?/, "$1"))}" data-link>${signup ? "Log in" : "Create an account"}</a></p>
+    </form>`;
   const form = $("#auth");
+  wirePasswords(form);
+  $("#swap")?.addEventListener("click", () => {
+    useEmail = !useEmail;
+    $("#tel-wrap").hidden = useEmail;
+    form.phone.required = !useEmail;
+    form.email.hidden = !useEmail;
+    form.email.required = useEmail;
+    $("#id-text").textContent = useEmail ? "Email" : "Mobile number";
+    $("#swap").textContent = useEmail ? "Use mobile number instead" : "Use email instead";
+    (useEmail ? form.email : form.phone).focus();
+  });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = new FormData(form);
+    const f = Object.fromEntries(new FormData(form));
     const err = $("#auth-err");
     err.textContent = "";
-    if (signup && !String(f.get("name")).trim()) return void (err.textContent = "Tell us your name");
-    if (!/^\S+@\S+\.\S+$/.test(String(f.get("email")).trim())) return void (err.textContent = "Enter a valid email address");
-    if (String(f.get("password")).length < 8) return void (err.textContent = signup ? "Use at least 8 characters for your password" : "Enter your password");
-    const btn = $("button", form);
+    if (signup) {
+      if (!String(f.name).trim()) return void (err.textContent = "Tell us your name");
+      if (useEmail) {
+        delete f.phone;
+        if (!/^\S+@\S+\.\S+$/.test(String(f.email).trim())) return void (err.textContent = "Enter a valid email address");
+      } else {
+        delete f.email;
+        const digits = String(f.phone).replace(/\D/g, "");
+        if (!String(f.phone).trim().startsWith("+") && !/^(0|91)?[6-9]\d{9}$/.test(digits)) return void (err.textContent = "Enter your 10-digit mobile number");
+      }
+    } else if (!String(f.login).trim()) return void (err.textContent = "Enter your mobile number or email");
+    if (String(f.password).length < 8) return void (err.textContent = signup ? "Use at least 8 characters for your password" : "Enter your password");
+    const btn = $("button.primary", form);
     btn.disabled = true;
     try {
-      await call("POST", `/api/auth/${signup ? "signup" : "login"}`, Object.fromEntries(f));
+      await call("POST", `/api/auth/${signup ? "signup" : "login"}`, f);
       const fresh = await call("GET", "/api/me");
       me = fresh.user;
       myTrips = fresh.trips;
@@ -260,28 +316,65 @@ function renderAuth(signup) {
 function renderAccount() {
   document.title = "Account · SplitnDutch";
   state = null;
+  const localPhone = me.phone?.startsWith("+91") ? me.phone.slice(3) : me.phone ?? "";
   app.innerHTML = `
     <a href="/" data-link class="back">← All trips</a>
+    <section class="card pad profile-top">
+      <div class="dp">${avatar(me.name, me.id, "xl", myPhoto())}
+        <label class="dp-edit" title="Change photo">📷<input type="file" accept="image/*" id="dp-file" hidden></label></div>
+      <div><h2>${esc(me.name)}</h2><p class="muted small">${esc([me.phone, me.email].filter(Boolean).join(" · "))}</p>
+        ${me.avatar_v ? `<button class="linkish small" id="dp-remove">Remove photo</button>` : `<p class="muted small">Add a photo so friends recognise you.</p>`}</div>
+    </section>
     <form class="card pad stack" id="profile">
       <h2>Your profile</h2>
-      <p class="muted small">${esc(me.email)}</p>
       <label>Name <input name="name" value="${esc(me.name)}" required maxlength="40"></label>
+      <label>Mobile number <input name="phone" type="tel" inputmode="tel" value="${esc(localPhone)}" maxlength="20" placeholder="98765 43210" autocomplete="tel"></label>
+      <label>Email <span class="muted small">optional</span><input name="email" type="email" value="${esc(me.email ?? "")}" maxlength="254" autocapitalize="off" autocomplete="email"></label>
       <label>UPI ID <span class="muted small">so friends can pay you back in one tap</span>
-        <input name="upi" value="${esc(me.upi ?? "")}" maxlength="120" placeholder="yourname@okicici" autocapitalize="off" inputmode="email"></label>
+        <input name="upi" value="${esc(me.upi ?? "")}" maxlength="120" placeholder="98765 43210@ybl or name@okicici" autocapitalize="off" inputmode="email"></label>
       <button class="btn primary">Save</button>
     </form>
     <form class="card pad stack" id="pw">
-      <h2>Change password</h2>
-      <label>Current password <input name="current" type="password" required autocomplete="current-password"></label>
+      <h2>${me.no_password ? "Set a password" : "Change password"}</h2>
+      ${me.no_password ? `<p class="muted small">You signed in with Google. Add a password to also log in with your number or email.</p>` : `<label>Current password <input name="current" type="password" required autocomplete="current-password"></label>`}
       <label>New password <input name="next" type="password" required minlength="8" maxlength="200" autocomplete="new-password"></label>
-      <button class="btn">Change password</button>
+      <button class="btn">${me.no_password ? "Set password" : "Change password"}</button>
     </form>
     <button class="btn ghost danger-text" id="logout">Log out</button>`;
+  paintAvatars(app);
+  wirePasswords(app);
+  $("#dp-file").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      toast("Uploading photo…");
+      const blob = await compress(file, { max: 256, limit: 280_000, square: true });
+      const res = await fetch("/api/me/avatar", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Upload failed");
+      me = data.user;
+      renderBar();
+      renderAccount();
+      toast("Looking good! 📸");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  $("#dp-remove")?.addEventListener("click", async () => {
+    try {
+      me = (await call("DELETE", "/api/me/avatar")).user;
+      renderBar();
+      renderAccount();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
   $("#profile").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       me = (await call("PATCH", "/api/me", Object.fromEntries(new FormData(e.target)))).user;
       renderBar();
+      renderAccount();
       toast("Saved");
     } catch (err) {
       toast(err.message, true);
@@ -292,6 +385,11 @@ function renderAccount() {
     try {
       await call("POST", "/api/me/password", Object.fromEntries(new FormData(e.target)));
       e.target.reset();
+      if (me.no_password) {
+        me.no_password = false;
+        renderAccount();
+        return toast("Password set");
+      }
       toast("Password changed. Other devices were logged out.");
     } catch (err) {
       toast(err.message, true);
@@ -302,8 +400,75 @@ function renderAccount() {
     if ("caches" in window) await caches.delete("snd-data-v2").catch(() => {});
     me = null;
     myTrips = [];
-    go("/login");
+    go("/");
   });
+}
+
+// ---------- landing (logged out) ----------
+
+const MOUNTAINS = `<svg class="peaks" viewBox="0 0 400 90" preserveAspectRatio="none" aria-hidden="true">
+  <path class="p3" d="M0 90 L0 62 L40 48 L70 58 L110 30 L140 44 L175 20 L205 40 L240 26 L280 46 L320 34 L360 52 L400 40 L400 90 Z"/>
+  <path class="p2" d="M0 90 L0 70 L50 52 L85 64 L130 38 L160 50 L200 8 L222 26 L238 18 L262 42 L300 52 L345 44 L400 62 L400 90 Z"/>
+  <path class="snow" d="M200 8 L190 26 L198 22 L204 28 L212 22 L222 26 L210 14 Z M130 38 L123 47 L130 45 L137 48 Z"/>
+  <path class="p1" d="M0 90 L0 78 L60 66 L120 76 L180 64 L250 74 L320 62 L400 74 L400 90 Z"/>
+</svg>`;
+const FLAGS = `<div class="flags" aria-hidden="true">${["b", "w", "r", "g", "y"].concat(["b", "w", "r", "g", "y"], ["b", "w", "r", "g", "y"]).map((c) => `<i class="f-${c}"></i>`).join("")}</div>`;
+
+function renderLanding() {
+  document.title = "SplitnDutch · Split trips with friends, free";
+  state = null;
+  app.innerHTML = `
+    <section class="land-hero">
+      ${FLAGS}
+      <p class="eyebrow">Made for road trips, from Gangtok to Goa</p>
+      <h1>Travel together.<br><span>Settle in seconds.</span></h1>
+      <p class="lead">Log every momo, cab and homestay as you go. SplitnDutch works out who owes whom, then one tap opens your UPI app with the amount filled in.</p>
+      <div class="cta-row">
+        <a class="btn primary big" href="/signup" data-link>Start a trip, it's free</a>
+        <a class="btn big ghost-light" href="/login" data-link>I have an account</a>
+      </div>
+      <p class="tiny proof">No ads · No app to install · Private to your group</p>
+      ${MOUNTAINS}
+    </section>
+
+    <section class="demo card">
+      <div class="demo-head"><b>🏔️ North Sikkim, 4 friends</b><span class="muted small">₹18,400 spent</span></div>
+      <ul class="demo-list">
+        <li><span class="cat">🚙</span><span class="grow">Shared Innova to Lachung<small>Pema paid · split 4 ways</small></span><b>₹6,000</b></li>
+        <li><span class="cat">🏨</span><span class="grow">Homestay, 2 nights<small>You paid · split 4 ways</small></span><b>₹8,000</b></li>
+        <li><span class="cat">🍽️</span><span class="grow">Momos & thukpa<small>Riya paid · 3 people</small></span><b>₹900</b></li>
+        <li><span class="cat">🎟️</span><span class="grow">Permits for Yumthang<small>Arjun paid · split 4 ways</small></span><b>₹3,500</b></li>
+      </ul>
+      <div class="demo-settle"><span>Riya → You</span><b>₹3,600</b><span class="upi-chip">Pay by UPI ›</span></div>
+    </section>
+
+    <section class="steps">
+      <h2>Three steps. Zero awkward money talks.</h2>
+      <ol>
+        <li><span>1</span><div><b>Create a trip</b><p>Name it, share one link on the group chat. Friends join in a tap.</p></div></li>
+        <li><span>2</span><div><b>Add as you go</b><p>Snap the bill, pick who was in. Split equally, by amount, % or shares.</p></div></li>
+        <li><span>3</span><div><b>Settle up by UPI</b><p>We find the fewest payments. GPay, PhonePe or Paytm opens with the amount ready.</p></div></li>
+      </ol>
+    </section>
+
+    <section class="why">
+      <div><span>⚡</span><b>Fast on hill-station 2G</b><p>Tiny app, works offline for viewing, installs to your home screen.</p></div>
+      <div><span>🔒</span><b>Private by default</b><p>Only people you invite can see a trip. No public profiles.</p></div>
+      <div><span>➗</span><b>Splits that are fair</b><p>Not everyone had the beer? Leave them out. Multiple payers? Easy.</p></div>
+      <div><span>📷</span><b>Bills & backup</b><p>Attach bill photos and download everything as a spreadsheet.</p></div>
+      <div><span>🏷️</span><b>Auto categories</b><p>Type "momos" and it knows it's food. See where the money went.</p></div>
+      <div><span>💸</span><b>Free. Really.</b><p>No premium tier, no limits on expenses or friends.</p></div>
+    </section>
+
+    <section class="invite-band">
+      ${FLAGS}
+      <h2>Planning a trip with friends?</h2>
+      <p>Be the one who sorts the money. Start a trip and drop the link in your group chat.</p>
+      <a class="btn primary big" href="/signup" data-link>Create your first trip</a>
+      <p class="tiny">Got an invite link? Just open it, you'll land in the right trip.</p>
+    </section>
+    <footer class="foot muted tiny" id="foot">Tashi delek 🙏 Made with care for travellers · <a href="https://github.com/saisabsadhu/splitndutch" rel="noopener">Open source</a></footer>`;
+  $$(".flags i", app).forEach((f, n) => f.style.setProperty("--i", n));
 }
 
 // ---------- home ----------
@@ -428,6 +593,8 @@ async function openTrip(id) {
 
 const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? "Someone";
 const memberOf = (id) => state.members.find((m) => m.id === id);
+const photoOf = (id) => memberOf(id)?.avatar ?? null;
+const myPhoto = () => (me?.avatar_v ? `/api/avatars/${me.id}?v=${me.avatar_v}` : null);
 const you = (id, name = nameOf(id)) => (id === state.me ? "You" : esc(name));
 
 function render() {
@@ -439,6 +606,7 @@ function render() {
   app.innerHTML = `
     <a href="/" data-link class="back">← All trips</a>
     <section class="trip-head">
+      ${MOUNTAINS}
       <div class="th-top">
         <h1>${esc(state.trip.name)}</h1>
         <button class="btn small on-dark" id="invite">＋ Invite</button>
@@ -507,17 +675,17 @@ const panels = {
     const cats = Object.entries(state.byCategory).sort((a, b) => b[1] - a[1]);
     return `
       <div class="card pad">
-        <h2>Suggested payments</h2>
+        <h2>Settle up</h2>
         ${plan.length
           ? `<ul class="list settle">${plan
               .map((s, i) => {
-                const to = memberOf(s.to);
-                const upi = to?.upi && state.trip.currency === "INR";
-                return `<li><div class="flow">${avatar(nameOf(s.from), s.from)}<span class="grow"><b>${you(s.from)}</b> → <b>${you(s.to)}</b></span><span class="amt">${money(s.amount)}</span></div>
-                  <div class="row">${upi ? `<a class="btn small upi" href="${esc(upiLink(to, s.amount))}">Pay by UPI</a>` : ""}<button class="btn small" data-paid="${i}">Mark as paid</button></div></li>`;
+                const mineOut = s.from === state.me;
+                const mineIn = s.to === state.me;
+                return `<li class="${mineOut ? "mine-out" : mineIn ? "mine-in" : ""}"><div class="flow">${avatar(nameOf(s.from), s.from, "", photoOf(s.from))}<span class="arrow">→</span>${avatar(nameOf(s.to), s.to, "", photoOf(s.to))}<span class="grow"><b>${you(s.from)}</b> ${mineOut ? "pay" : "pays"} <b>${s.to === state.me ? "you" : esc(nameOf(s.to))}</b></span><span class="amt">${money(s.amount)}</span></div>
+                  <div class="row">${mineOut ? `<button class="btn small primary" data-settle="${i}">Settle up</button>` : mineIn ? `<button class="btn small primary" data-settle="${i}">Collect</button>` : `<button class="btn small" data-settle="${i}">Settle</button>`}</div></li>`;
               })
               .join("")}</ul>
-              <p class="muted small">The fewest payments that settle everyone. Add UPI IDs in People to get "Pay by UPI" buttons.</p>`
+              <p class="muted small">The fewest payments that clear every balance. Tap <b>Settle up</b> to pay in your UPI app, then mark it paid.</p>`
           : `<p class="muted">Everyone is settled up. 🎉</p>`}
         <button class="btn small ghost" id="record">Record a different payment</button>
       </div>
@@ -525,7 +693,7 @@ const panels = {
         <h2>Balances</h2>
         <ul class="list balances">${rows
           .map(
-            (m) => `<li><div class="spread"><span class="flow">${avatar(m.name, m.id)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}<span class="muted small block">paid ${money(m.paid)} · share ${money(m.share)}</span></span></span>
+            (m) => `<li><div class="spread"><span class="flow">${avatar(m.name, m.id, "", m.avatar)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}<span class="muted small block">paid ${money(m.paid)} · share ${money(m.share)}</span></span></span>
               <b class="${m.balance > 0 ? "pos" : m.balance < 0 ? "neg" : "muted"}">${m.balance > 0 ? "gets " + money(m.balance) : m.balance < 0 ? "owes " + money(-m.balance) : "settled"}</b></div>
               <div class="track"><span class="bar ${m.balance >= 0 ? "pos-bg" : "neg-bg"}" data-w="${Math.round((Math.abs(m.balance) / max) * 100)}"></span></div></li>`,
           )
@@ -545,7 +713,7 @@ const panels = {
       </div>
       <ul class="card list pad people">${state.members
         .map(
-          (m) => `<li class="spread"><span class="flow">${avatar(m.name, m.id)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}
+          (m) => `<li class="spread"><span class="flow">${avatar(m.name, m.id, "", m.avatar)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}
             <span class="muted small block">${m.owner ? "created the trip · " : ""}${m.joined ? "joined" : "not joined yet"}${m.upi ? " · " + esc(m.upi) : ""}</span></span></span>
             <span class="row nowrap"><button class="btn small" data-edit-member="${m.id}">Edit</button>${m.id !== state.me && !m.owner ? `<button class="btn small ghost" data-del-member="${m.id}" aria-label="Remove ${esc(m.name)}">✕</button>` : ""}</span></li>`,
         )
@@ -593,12 +761,7 @@ const wire = {
     });
   },
   balances() {
-    $$("[data-paid]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const s = state.settlements[Number(b.dataset.paid)];
-        recordDialog(s.from, s.to, s.amount);
-      }),
-    );
+    $$("[data-settle]").forEach((b) => b.addEventListener("click", () => settleDialog(state.settlements[Number(b.dataset.settle)])));
     $("#record").addEventListener("click", () => recordDialog(state.me, state.members.find((m) => m.id !== state.me)?.id, 0));
   },
   people() {
@@ -634,9 +797,88 @@ const wire = {
   },
 };
 
-function upiLink(member, minor) {
+// UPI apps register these link types. upi:// lets Android show its own app chooser;
+// the named ones help on iPhone, where there's no chooser.
+const UPI_APPS = [
+  ["Any UPI app", "upi://pay", "📲"],
+  ["Google Pay", "gpay://upi/pay", "🟦"],
+  ["PhonePe", "phonepe://pay", "🟪"],
+  ["Paytm", "paytmmp://pay", "🔷"],
+  ["BHIM", "bhim://upi/pay", "🇮🇳"],
+];
+function upiLink(member, minor, base = "upi://pay") {
   const p = new URLSearchParams({ pa: member.upi, pn: member.name.slice(0, 40), am: (minor / 100).toFixed(2), cu: "INR", tn: `${state.trip.name} settle-up`.slice(0, 60) });
-  return `upi://pay?${p.toString().replace(/\+/g, "%20")}`;
+  return `${base}?${p.toString().replace(/\+/g, "%20")}`;
+}
+
+/** One suggested payment: pay in a UPI app (or cash), then mark it paid. The receiver can nudge or mark it received. */
+function settleDialog(s) {
+  const from = memberOf(s.from);
+  const to = memberOf(s.to);
+  const payer = s.from === state.me;
+  const payee = s.to === state.me;
+  const canUpi = to.upi && state.trip.currency === "INR";
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const nudge = `Hey ${from.name.split(" ")[0]}! For “${state.trip.name}” you owe me ${money(s.amount)}.${to.upi ? ` My UPI: ${to.upi}` : ""} Thanks! (via SplitnDutch ${location.origin})`;
+  openDialog(
+    `<div class="settle-hero">
+       <div class="flow center-x">${avatar(from.name, from.id, "lg", from.avatar)}<span class="arrow big">→</span>${avatar(to.name, to.id, "lg", to.avatar)}</div>
+       <p><b>${payer ? "You" : esc(from.name)}</b> ${payer ? "pay" : "pays"} <b>${payee ? "you" : esc(to.name)}</b></p>
+     </div>
+     <label>Amount (${esc(state.trip.currency)}) <span class="muted small">change it to pay part now</span>
+       <input name="amount" class="amount-input" data-num="8" inputmode="decimal" required value="${plain(s.amount)}" autocomplete="off"></label>
+     ${payer
+       ? canUpi
+         ? `<p class="muted small">Pick an app. It opens with ${esc(to.name.split(" ")[0])}'s UPI ID <b>${esc(to.upi)}</b> and the amount filled in.</p>
+            <div class="upi-grid">${UPI_APPS.filter((a, i) => i > 0 || !isIOS)
+              .map(([label, base, icon]) => `<a class="upi-app" data-upi="${esc(base)}" href="#">${icon}<span>${label}</span></a>`)
+              .join("")}</div>
+            <button type="button" class="linkish small" id="copy-upi">Copy UPI ID</button>`
+         : `<p class="note">${esc(to.name)} hasn't added a UPI ID yet. ${state.trip.currency === "INR" ? `Ask them to add it in their profile, or add it for them under <b>People</b>. You can still pay another way and mark it paid.` : ""}</p>`
+       : payee
+         ? `<p class="muted small">Send ${esc(from.name.split(" ")[0])} a reminder with ${to.upi ? "your UPI ID" : "the amount"}.</p>
+            <a class="btn wa" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(nudge)}">Remind on WhatsApp</a>`
+         : ""}
+     <div class="paid-box" id="paid-box">
+       <p class="small"><b>${payer ? "Done paying?" : payee ? "Got the money?" : "Already paid?"}</b> Marking it updates everyone's balances.</p>
+       <div class="row">
+         <button class="btn primary" value="upi">✓ ${payee ? "Mark as received" : "Mark as paid"}</button>
+         <button class="btn" value="cash">💵 Paid in cash</button>
+       </div>
+     </div>
+     <div class="row end"><button class="btn ghost" data-close>Close</button></div>`,
+    (f, btn) => {
+      const minor = toMinor(f.get("amount"));
+      if (!(minor > 0)) return toast("Enter an amount above 0", true), false;
+      const cash = btn?.value === "cash";
+      return mutate("POST", "/payments", { from: s.from, to: s.to, amount: f.get("amount"), date: today() }, `${cash ? "Cash payment" : "Payment"} recorded 🎉`);
+    },
+  );
+  const form = $("#dlg-form");
+  $$("[data-upi]", form).forEach((a) =>
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const minor = toMinor(form.amount.value);
+      if (!(minor > 0)) return toast("Enter an amount above 0", true);
+      // When they come back from the UPI app, point them at "Mark as paid".
+      const back = () => {
+        if (document.visibilityState !== "visible") return;
+        document.removeEventListener("visibilitychange", back);
+        $("#paid-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+      document.addEventListener("visibilitychange", back);
+      $("#paid-box")?.classList.add("glow");
+      location.href = upiLink(to, minor, a.dataset.upi);
+    }),
+  );
+  $("#copy-upi", form)?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(to.upi);
+      toast("UPI ID copied");
+    } catch {
+      toast(to.upi);
+    }
+  });
 }
 
 // ---------- dialogs ----------
@@ -744,12 +986,12 @@ function detailDialog(e) {
     `<div class="detail-head"><span class="cat big">${icon}</span><div><h2>${esc(e.description)}</h2><p class="muted small">${label} · ${niceDate(e.date)}</p></div></div>
      <p class="amt big">${money(e.amount)}</p>
      <h3>Paid by</h3>
-     <ul class="list compact">${e.payers.map((p) => `<li class="spread"><span class="flow">${avatar(nameOf(p.memberId), p.memberId, "sm")} ${esc(nameOf(p.memberId))}</span><b>${money(p.amount)}</b></li>`).join("")}</ul>
+     <ul class="list compact">${e.payers.map((p) => `<li class="spread"><span class="flow">${avatar(nameOf(p.memberId), p.memberId, "sm", photoOf(p.memberId))} ${esc(nameOf(p.memberId))}</span><b>${money(p.amount)}</b></li>`).join("")}</ul>
      <h3>Split ${modeText}</h3>
      <ul class="list compact">${e.shares
        .map((s) => {
          const extra = e.splitMode === "percent" ? `${hundredths(s.weight)}% · ` : e.splitMode === "shares" ? `${hundredths(s.weight)} share${s.weight === 100 ? "" : "s"} · ` : "";
-         return `<li class="spread"><span class="flow">${avatar(nameOf(s.memberId), s.memberId, "sm")} ${esc(nameOf(s.memberId))}</span><span><span class="muted small">${extra}</span><b>${money(s.amount)}</b></span></li>`;
+         return `<li class="spread"><span class="flow">${avatar(nameOf(s.memberId), s.memberId, "sm", photoOf(s.memberId))} ${esc(nameOf(s.memberId))}</span><span><span class="muted small">${extra}</span><b>${money(s.amount)}</b></span></li>`;
        })
        .join("")}</ul>
      ${e.note ? `<h3>Note</h3><p>${esc(e.note)}</p>` : ""}
@@ -783,21 +1025,24 @@ function detailDialog(e) {
 }
 
 /** Shrinks a photo on the phone (max 1600px, JPEG) before upload, so it's quick and small. */
-async function compress(file) {
+async function compress(file, { max = 1600, limit = 1_400_000, square = false } = {}) {
   if (!/^image\//.test(file.type)) throw new Error("Pick a photo (JPG, PNG or similar)");
   const bitmap = await createImageBitmap(file).catch(() => null);
   if (!bitmap) throw new Error("That photo couldn't be read. Try a JPG or PNG.");
-  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  // square: centre-crop, for profile pictures.
+  const side = Math.min(bitmap.width, bitmap.height);
+  const [sx, sy, sw, sh] = square ? [(bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side] : [0, 0, bitmap.width, bitmap.height];
+  const scale = Math.min(1, max / Math.max(sw, sh));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
   for (const q of [0.8, 0.65, 0.5]) {
     const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", q));
-    if (blob && blob.size <= 1_400_000) return blob;
+    if (blob && blob.size <= limit) return blob;
   }
   throw new Error("That photo is too big even after shrinking it");
 }
@@ -835,9 +1080,10 @@ function expenseDialog(e) {
     `<h2>${editing ? "Edit expense" : "Add expense"}</h2>
      <div class="stack">
        <label>What was it for? <input name="description" required maxlength="100" value="${esc(e?.description ?? "")}" placeholder="Dinner at the beach shack" autocomplete="off"></label>
-       <div class="cats" role="radiogroup" aria-label="Category">${Object.entries(CATEGORIES)
-         .map(([k, [icon, label]]) => `<label class="chip"><input type="radio" name="category" value="${k}" ${(e?.category ?? "other") === k ? "checked" : ""}><span>${icon} ${label}</span></label>`)
-         .join("")}</div>
+       <label>Category <span class="muted small" id="cat-hint">${editing ? "" : "we'll guess it from the description"}</span>
+         <select name="category" class="cat-select">${Object.entries(CATEGORIES)
+           .map(([k, [icon, label]]) => `<option value="${k}" ${(e?.category ?? "other") === k ? "selected" : ""}>${icon}  ${label}</option>`)
+           .join("")}</select></label>
        <div class="row two">
          <label>Amount (${esc(state.trip.currency)}) <input name="amount" class="amount-input" data-num="8" required inputmode="decimal" value="${e ? plain(e.amount) : ""}" placeholder="0" autocomplete="off"></label>
          <label>Date <input name="date" type="date" value="${e?.date ?? today()}" max="${today()}"></label>
@@ -914,11 +1160,15 @@ function expenseDialog(e) {
 
   // Guess the category from the description until the user picks one.
   let pickedCat = editing;
-  $$("input[name=category]", form).forEach((r) => r.addEventListener("change", () => (pickedCat = true)));
+  form.category.addEventListener("change", () => {
+    pickedCat = true;
+    $("#cat-hint", form).textContent = "";
+  });
   form.description.addEventListener("input", () => {
     if (pickedCat) return;
     const hit = GUESS.find(([re]) => re.test(form.description.value));
-    form.querySelector(`input[name=category][value="${hit ? hit[1] : "other"}"]`).checked = true;
+    form.category.value = hit ? hit[1] : "other";
+    $("#cat-hint", form).textContent = hit ? "auto-picked ✨" : "we'll guess it from the description";
   });
 
   const setAll = (on) => {

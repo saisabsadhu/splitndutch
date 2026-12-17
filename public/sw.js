@@ -2,7 +2,7 @@
 // - Pages and files come from the network when online, from the cache when offline.
 // - Trip data (GET /api/...) is network-first, with the last copy shown when offline.
 // - Changes (POST/PUT/DELETE) always go to the network.
-const SHELL = "snd-shell-v2";
+const SHELL = "snd-shell-v3";
 const DATA = "snd-data-v2";
 const FILES = ["/", "/app.js", "/style.css", "/icon.svg", "/icon-192.png", "/manifest.webmanifest"];
 
@@ -22,7 +22,7 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET" || url.origin !== location.origin) return;
 
   if (url.pathname.startsWith("/api/")) {
-    if (url.pathname.includes("/receipts/") || url.pathname.endsWith(".csv")) return;
+    if (url.pathname.startsWith("/api/auth/") || url.pathname.includes("/receipts/") || url.pathname.endsWith(".csv")) return;
     e.respondWith(
       fetch(req)
         .then((res) => {

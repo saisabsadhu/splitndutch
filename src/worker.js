@@ -45,7 +45,7 @@ export class Trips extends DurableObject {
     const db = adapt(ctx.storage);
     migrate(db);
     this.store = new Store(db);
-    this.api = createApi(this.store);
+    this.api = createApi(this.store, { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } });
     if (env.SHEETS_WEBHOOK_URL && this.store.seedBackupsOnce(env.SHEETS_WEBHOOK_URL)) {
       ctx.blockConcurrencyWhile(() => this.scheduleBackup());
     }
@@ -69,14 +69,15 @@ export class Trips extends DurableObject {
         readBody: async () => parseBody(new TextDecoder().decode(await readLimited(request, MAX_JSON))),
         readBytes: () => readLimited(request, MAX_UPLOAD),
         secure: url.protocol === "https:",
+        query: url.searchParams,
         ctx,
       });
       if (out.body !== undefined) {
         res = new Response(out.body, { status: out.status, headers: { ...SECURITY_HEADERS, ...out.headers } });
       } else {
         res = json(out.status, out.data);
-        for (const c of out.cookies ?? []) res.headers.append("Set-Cookie", c);
       }
+      for (const c of out.cookies ?? []) res.headers.append("Set-Cookie", c);
       if (method !== "GET") await this.scheduleBackup();
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;

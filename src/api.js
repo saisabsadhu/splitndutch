@@ -1,8 +1,9 @@
 // The HTTP API, shared by the Node server and the Cloudflare Worker.
-import { HttpError, cleanEmail, RECEIPT_TYPES } from "./store.js";
+import { HttpError, cleanEmail, cleanPhone, RECEIPT_TYPES } from "./store.js";
 import { parseAmount, parseWeight } from "./money.js";
 import { hashPassword, verifyPassword, randomToken, sha256, parseCookies, sessionCookie, clearCookie, SESSION_COOKIE, SESSION_DAYS } from "./auth.js";
-import { log } from "./log.js";
+import { log, errorFields } from "./log.js";
+import { authUrl, exchangeCode, fetchPicture, OAUTH_COOKIE } from "./google.js";
 
 export const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -13,6 +14,7 @@ export const SECURITY_HEADERS = {
     "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
+const GOOGLE_ONLY = "google-only";
 export const MAX_JSON = 64 * 1024;
 export const MAX_UPLOAD = 1_600_000;
 
@@ -95,7 +97,8 @@ function csv(state) {
  *   response = { status, data, cookies? } for JSON, or { status, body, headers } for files.
  * Throws HttpError for anything the user should see.
  */
-export function createApi(store, { writesPerMinute = 120, authPerMinute = 20 } = {}) {
+export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch } = {}) {
+  const googleOn = Boolean(google.clientId && google.clientSecret);
   const allowWrite = rateLimiter({ perMinute: writesPerMinute });
   const allowAuth = rateLimiter({ perMinute: authPerMinute });
 
@@ -112,7 +115,7 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20 } =
     return sessionCookie(token, { secure });
   }
 
-  return async function handle({ method, path, ip, header, readBody, readBytes, secure, ctx }) {
+  return async function handle({ method, path, ip, header, readBody, readBytes, secure, ctx, query = new URLSearchParams() }) {
     const parts = path.split("/").filter(Boolean).slice(1); // drop "api"
     const [root, a, b, c, d] = parts;
     const isWrite = method !== "GET" && method !== "HEAD";
@@ -122,32 +125,81 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20 } =
       const origin = header("origin");
       if (origin && new URL(origin).host !== header("host")) throw new HttpError(403, "Cross-site request blocked");
       const type = header("content-type") ?? "";
-      const upload = b === "expenses" && d === "receipts";
+      const upload = (b === "expenses" && d === "receipts") || (root === "me" && a === "avatar");
       if (!upload && method !== "DELETE" && !type.startsWith("application/json")) throw new HttpError(415, "Send JSON");
       if (!allowWrite(ip)) throw new HttpError(429, "Too many changes, slow down a little");
     }
 
     // ----- accounts -----
+    const origin = `${secure ? "https" : "http"}://${header("host")}`;
+    const redirect = (to, cookies = []) => ({ status: 302, body: "", headers: { Location: to, "Cache-Control": "no-store" }, cookies });
+
+    // ----- Google sign-in -----
+    if (root === "auth" && a === "google" && method === "GET") {
+      if (!googleOn) throw new HttpError(404, "Google sign-in isn't set up");
+      const oauthCookie = (v, age) => `${OAUTH_COOKIE}=${v}; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;
+      if (!b) {
+        if (!allowAuth(ip)) throw new HttpError(429, "Too many attempts. Wait a minute and try again.");
+        const state = randomToken(18);
+        const next = String(query.get("next") ?? "/");
+        const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+        return redirect(authUrl({ clientId: google.clientId, origin, state }), [oauthCookie(`${state}.${encodeURIComponent(safeNext)}`, 600)]);
+      }
+      if (b === "callback") {
+        const saved = parseCookies(header("cookie"))[OAUTH_COOKIE] ?? "";
+        const dot = saved.indexOf(".");
+        const state = saved.slice(0, dot);
+        const next = decodeURIComponent(saved.slice(dot + 1) || "/");
+        const fail = (msg) => redirect(`/login?error=${encodeURIComponent(msg)}`, [oauthCookie("", 0)]);
+        if (query.get("error")) return fail("Google sign-in was cancelled");
+        if (!state || dot < 1 || query.get("state") !== state) return fail("Google sign-in expired. Please try again.");
+        try {
+          const profile = await exchangeCode({ code: String(query.get("code") ?? ""), clientId: google.clientId, clientSecret: google.clientSecret, origin, fetchFn });
+          const { id, created } = store.googleUser({ ...profile, pass: GOOGLE_ONLY });
+          if (profile.picture && !store.user(id).avatar_v) {
+            const pic = await fetchPicture(profile.picture, fetchFn);
+            if (pic) store.setAvatar(id, pic);
+          }
+          log.info(created ? "user signed up with google" : "user logged in with google", { userId: id });
+          return redirect(next.startsWith("/") && !next.startsWith("//") ? next : "/", [oauthCookie("", 0), await startSession(id, secure)]);
+        } catch (err) {
+          log.warn("google sign-in failed", errorFields(err));
+          return fail(err.message);
+        }
+      }
+    }
+
     if (root === "auth") {
       if (!isWrite) throw new HttpError(405, "Method not allowed");
       if (!allowAuth(ip)) throw new HttpError(429, "Too many attempts. Wait a minute and try again.");
       const body = await readBody();
       if (a === "signup") {
-        const email = cleanEmail(body.email);
+        const phone = cleanPhone(body.phone);
+        const email = body.email ? cleanEmail(body.email) : null;
+        if (!phone && !email) throw new HttpError(400, "Enter your mobile number");
         const password = String(body.password ?? "");
         if (password.length < 8) throw new HttpError(400, "Use a password with at least 8 characters");
         if (password.length > 200) throw new HttpError(400, "That password is too long");
-        const id = store.createUser({ email, name: body.name, pass: await hashPassword(password) });
+        const id = store.createUser({ email, phone, name: body.name, pass: await hashPassword(password) });
         log.info("user signed up", { userId: id });
         return { status: 201, data: { user: store.user(id) }, cookies: [await startSession(id, secure)] };
       }
       if (a === "login") {
-        const email = String(body.email ?? "").trim().toLowerCase();
-        const row = email ? store.userByEmail(email) : null;
+        // One box takes either a mobile number or an email.
+        const id = String(body.login ?? body.email ?? body.phone ?? "").trim().toLowerCase();
+        let row = null;
+        if (id.includes("@")) row = store.userByEmail(id);
+        else if (id) {
+          try {
+            row = store.userByPhone(cleanPhone(id));
+          } catch {
+            row = null;
+          }
+        }
         const ok = await verifyPassword(String(body.password ?? ""), row?.pass ?? "pbkdf2$1$AAAA$AAAA");
         if (!row || !ok) {
           log.warn("login failed", { ip });
-          throw new HttpError(401, "Email or password is wrong");
+          throw new HttpError(401, "Mobile number / email or password is wrong");
         }
         return { status: 200, data: { user: store.user(row.id) }, cookies: [await startSession(row.id, secure)] };
       }
@@ -161,7 +213,7 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20 } =
 
     const { user, hash } = await currentSession(header);
     if (root === "me" && !a && method === "GET") {
-      return { status: 200, data: { user, trips: user ? store.myTrips(user) : [] } };
+      return { status: 200, data: { user, trips: user ? store.myTrips(user) : [], config: { google: googleOn } } };
     }
     if (!user) throw new HttpError(401, "Please log in");
     ctx.user = user.id;
@@ -171,15 +223,27 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20 } =
         const body = await readBody();
         return { status: 200, data: { user: store.updateProfile(user.id, body) } };
       }
+      if (a === "avatar" && method === "POST") {
+        const mime = (header("content-type") ?? "").split(";")[0].trim();
+        return { status: 200, data: { user: store.setAvatar(user.id, { mime, data: await readBytes() }) } };
+      }
+      if (a === "avatar" && method === "DELETE") return { status: 200, data: { user: store.clearAvatar(user.id) } };
       if (a === "password" && method === "POST") {
         const body = await readBody();
-        if (!(await verifyPassword(String(body.current ?? ""), store.passHash(user.id)))) throw new HttpError(400, "Current password is wrong");
+        const stored = store.passHash(user.id);
+        const googleOnly = stored === GOOGLE_ONLY; // signed up with Google: may set a first password
+        if (!googleOnly && !(await verifyPassword(String(body.current ?? ""), stored))) throw new HttpError(400, "Current password is wrong");
         const next = String(body.next ?? "");
         if (next.length < 8 || next.length > 200) throw new HttpError(400, "Use a new password with at least 8 characters");
         store.setPassword(user.id, await hashPassword(next), hash);
         return { status: 200, data: { ok: true } };
       }
       throw new HttpError(404, "Not found");
+    }
+
+    if (root === "avatars" && a && method === "GET") {
+      const pic = store.avatar(Number(a), user);
+      return { status: 200, body: pic.data, headers: { "Content-Type": pic.mime, "Cache-Control": "private, max-age=31536000, immutable" } };
     }
 
     if (root === "join" && a) {

@@ -39,10 +39,10 @@ function loadStatic() {
   return files;
 }
 
-export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {} } = {}) {
+export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {}, google = {}, fetchFn } = {}) {
   const store = openDb(dbFile);
   const files = loadStatic();
-  const api = createApi(store, { writesPerMinute, authPerMinute });
+  const api = createApi(store, { writesPerMinute, authPerMinute, google, ...(fetchFn ? { fetchFn } : {}) });
 
   let backupTimer = null;
   if (sheets.url && store.seedBackupsOnce(sheets.url)) setTimeout(() => scheduleBackup(), 0);
@@ -129,14 +129,15 @@ export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerM
           readBody: async () => parseBody(Buffer.from(await readLimited(req, MAX_JSON)).toString("utf8")),
           readBytes: () => readLimited(req, MAX_UPLOAD),
           secure: req.headers["x-forwarded-proto"] === "https",
+          query: url.searchParams,
           ctx,
         });
         if (req.method !== "GET") scheduleBackup();
+        if (out.cookies?.length) res.setHeader("Set-Cookie", out.cookies);
         if (out.body !== undefined) {
           res.writeHead(out.status, { ...SECURITY_HEADERS, ...out.headers });
           return res.end(out.body);
         }
-        if (out.cookies?.length) res.setHeader("Set-Cookie", out.cookies);
         return sendJson(req, res, out.status, out.data);
       }
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
@@ -166,7 +167,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (process.env.RAILWAY_ENVIRONMENT && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
     log.warn("no Railway volume attached: data will be lost on every redeploy. Add a volume mounted at /data.");
   }
-  const { server } = createApp({ dbFile, sheets: { url: process.env.SHEETS_WEBHOOK_URL, secret: process.env.SHEETS_SECRET ?? "" } });
+  const { server } = createApp({
+    dbFile,
+    sheets: { url: process.env.SHEETS_WEBHOOK_URL, secret: process.env.SHEETS_SECRET ?? "" },
+    google: { clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET },
+  });
   server.listen(port, () => log.info("server started", { port, dbFile, node: process.version }));
 
   const shutdown = (signal) => {

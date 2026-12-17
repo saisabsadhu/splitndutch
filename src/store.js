@@ -95,7 +95,18 @@ CREATE TABLE receipts (
 CREATE INDEX receipts_entry ON receipts(entry_id);
 `;
 
-const MIGRATIONS = [V2];
+// Version 3: profile pictures and Google sign-in.
+const V3 = `
+ALTER TABLE users ADD COLUMN avatar BLOB;
+ALTER TABLE users ADD COLUMN avatar_mime TEXT;
+ALTER TABLE users ADD COLUMN avatar_v INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN google_sub TEXT;
+CREATE UNIQUE INDEX users_google ON users(google_sub);
+ALTER TABLE users ADD COLUMN phone TEXT;
+CREATE UNIQUE INDEX users_phone ON users(phone);
+`;
+
+const MIGRATIONS = [V2, V3];
 
 export function migrate(db) {
   db.exec(V1);
@@ -139,6 +150,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_MEMBERS = 50;
 export const RECEIPT_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const MAX_RECEIPT = 1_500_000;
+export const MAX_AVATAR = 300_000;
 
 function cleanUpi(upi) {
   const v = clean(upi, 120);
@@ -146,6 +158,24 @@ function cleanUpi(upi) {
   if (!UPI.test(v)) throw new HttpError(400, "That UPI ID doesn't look right (example: name@okicici)");
   return v;
 }
+
+/** "98765 43210", "+91-98765-43210", "09876543210" -> "+919876543210". Other countries need the +code. */
+export function cleanPhone(phone) {
+  const raw = clean(phone, 30);
+  if (!raw) return null;
+  let d = raw.replace(/[\s\-().]/g, "");
+  if (/^0\d{10}$/.test(d)) d = d.slice(1);
+  if (/^[6-9]\d{9}$/.test(d)) d = "+91" + d;
+  else if (/^91[6-9]\d{9}$/.test(d)) d = "+" + d;
+  if (!/^\+[1-9]\d{7,14}$/.test(d) || (d.startsWith("+91") && !/^\+91[6-9]\d{9}$/.test(d))) {
+    throw new HttpError(400, "Enter a valid mobile number (10 digits, or +country code for outside India)");
+  }
+  return d;
+}
+
+/** Accounts made with only a phone number keep a placeholder in the email column. */
+export const phoneEmail = (phone) => `tel:${phone}`;
+const publicEmail = (email) => (email?.startsWith("tel:") ? null : email);
 
 export function cleanEmail(email) {
   const v = clean(email, 254).toLowerCase();
@@ -163,14 +193,24 @@ export class Store {
     this.q = {
       ping: p("SELECT 1 AS ok"),
       // users & sessions
-      insertUser: p("INSERT INTO users (email, name, pass) VALUES (?, ?, ?)"),
+      insertUser: p("INSERT INTO users (email, name, pass, phone) VALUES (?, ?, ?, ?)"),
       userByEmail: p("SELECT id, email, name, upi, pass FROM users WHERE email = ?"),
-      user: p("SELECT id, email, name, upi FROM users WHERE id = ?"),
+      userByPhone: p("SELECT id, email, name, upi, pass FROM users WHERE phone = ?"),
+      setPhone: p("UPDATE users SET phone = ? WHERE id = ?"),
+      setEmail: p("UPDATE users SET email = ? WHERE id = ?"),
+      user: p("SELECT id, email, phone, name, upi, CASE WHEN avatar IS NULL THEN 0 ELSE avatar_v END AS avatar_v, pass = 'google-only' AS no_password FROM users WHERE id = ?"),
+      userByGoogle: p("SELECT id FROM users WHERE google_sub = ?"),
+      setGoogle: p("UPDATE users SET google_sub = ? WHERE id = ?"),
+      setAvatar: p("UPDATE users SET avatar = ?, avatar_mime = ?, avatar_v = avatar_v + 1 WHERE id = ?"),
+      clearAvatar: p("UPDATE users SET avatar = NULL, avatar_mime = NULL, avatar_v = avatar_v + 1 WHERE id = ?"),
+      avatar: p("SELECT avatar, avatar_mime FROM users WHERE id = ? AND avatar IS NOT NULL"),
+      sharesTrip: p(`SELECT 1 FROM members a JOIN members b ON a.trip_id = b.trip_id
+                     WHERE a.user_id = ? AND b.user_id = ? LIMIT 1`),
       userPass: p("SELECT pass FROM users WHERE id = ?"),
       updateUser: p("UPDATE users SET name = ?, upi = ? WHERE id = ?"),
       updatePass: p("UPDATE users SET pass = ? WHERE id = ?"),
       insertSession: p("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)"),
-      session: p(`SELECT u.id, u.email, u.name, u.upi, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+      session: p(`SELECT u.id, u.email, u.phone, u.name, u.upi, CASE WHEN u.avatar IS NULL THEN 0 ELSE u.avatar_v END AS avatar_v, u.pass = 'google-only' AS no_password, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
                   WHERE s.token_hash = ?`),
       deleteSession: p("DELETE FROM sessions WHERE token_hash = ?"),
       deleteUserSessions: p("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?"),
@@ -187,6 +227,8 @@ export class Store {
                     WHERE m.user_id = ? ORDER BY t.created_at DESC`),
       // members
       members: p("SELECT id, name, upi, user_id FROM members WHERE trip_id = ? ORDER BY id"),
+      memberAvatars: p(`SELECT m.id, u.id AS uid, u.avatar_v FROM members m JOIN users u ON u.id = m.user_id
+                        WHERE m.trip_id = ? AND u.avatar IS NOT NULL`),
       member: p("SELECT id, name, upi, user_id FROM members WHERE id = ? AND trip_id = ?"),
       memberOfUser: p("SELECT id, name, upi, user_id FROM members WHERE trip_id = ? AND user_id = ?"),
       linkedCount: p("SELECT count(*) AS n FROM members WHERE trip_id = ? AND user_id IS NOT NULL"),
@@ -236,12 +278,19 @@ export class Store {
 
   // ---------- users ----------
 
-  createUser({ email, name, pass }) {
+  /** Needs a phone or an email (or both); both are cleaned by the caller. */
+  createUser({ email, phone = null, name, pass }) {
     const n = clean(name, 40);
     if (!n) throw new HttpError(400, "Tell us your name");
-    if (this.q.userByEmail.get(email)) throw new HttpError(409, "An account with this email already exists. Log in instead.");
-    const { lastInsertRowid } = this.q.insertUser.run(email, n, pass);
+    if (!email && !phone) throw new HttpError(400, "Enter your mobile number");
+    if (phone && this.q.userByPhone.get(phone)) throw new HttpError(409, "An account with this mobile number already exists. Log in instead.");
+    if (email && this.q.userByEmail.get(email)) throw new HttpError(409, "An account with this email already exists. Log in instead.");
+    const { lastInsertRowid } = this.q.insertUser.run(email || phoneEmail(phone), n, pass, phone);
     return Number(lastInsertRowid);
+  }
+
+  userByPhone(phone) {
+    return this.q.userByPhone.get(phone);
   }
 
   userByEmail(email) {
@@ -249,19 +298,71 @@ export class Store {
   }
 
   user(id) {
-    return this.q.user.get(id);
+    const u = this.q.user.get(id);
+    return u && { ...u, email: publicEmail(u.email), no_password: Boolean(u.no_password) };
   }
 
   passHash(id) {
     return this.q.userPass.get(id)?.pass;
   }
 
-  updateProfile(userId, { name, upi }) {
+  /** Google sign-in: find the account by Google id, else by verified email (and link it), else create one. */
+  googleUser({ sub, email, name, pass }) {
+    const bySub = this.q.userByGoogle.get(sub);
+    if (bySub) return { id: bySub.id, created: false };
+    const byEmail = this.q.userByEmail.get(email);
+    if (byEmail) {
+      // Emails aren't verified at sign-up, so someone else may have made this account
+      // with the user's address. Google proves the address, so it takes the account
+      // over: the old password stops working and every old session is signed out.
+      this.db.transaction(() => {
+        this.q.setGoogle.run(sub, byEmail.id);
+        this.q.updatePass.run(pass, byEmail.id);
+        this.q.deleteUserSessions.run(byEmail.id, "");
+      });
+      return { id: byEmail.id, created: false };
+    }
+    const n = clean(name, 40) || email.split("@")[0].slice(0, 40);
+    const { lastInsertRowid } = this.q.insertUser.run(email, n, pass, null);
+    const id = Number(lastInsertRowid);
+    this.q.setGoogle.run(sub, id);
+    return { id, created: true };
+  }
+
+  setAvatar(userId, { mime, data }) {
+    if (!RECEIPT_TYPES.includes(mime)) throw new HttpError(415, "Use a JPG, PNG or WebP photo");
+    if (!data?.byteLength || data.byteLength > MAX_AVATAR) throw new HttpError(413, "That photo is too big (max 300 KB after shrinking)");
+    this.q.setAvatar.run(data, mime, userId);
+    for (const { id } of this.q.myTripIds.all(userId)) this.q.queueBackup.run(id);
+    return this.user(userId);
+  }
+
+  clearAvatar(userId) {
+    this.q.clearAvatar.run(userId);
+    return this.user(userId);
+  }
+
+  /** A user's picture, visible to themselves and anyone they share a trip with. */
+  avatar(userId, viewer) {
+    if (userId !== viewer.id && !this.q.sharesTrip.get(viewer.id, userId)) throw new HttpError(404, "Not found");
+    const row = this.q.avatar.get(userId);
+    if (!row) throw new HttpError(404, "Not found");
+    return { mime: row.avatar_mime, data: new Uint8Array(row.avatar) };
+  }
+
+  updateProfile(userId, { name, upi, phone, email }) {
     const u = this.q.user.get(userId);
     const n = clean(name, 40) || u.name;
     const v = upi === undefined ? u.upi : cleanUpi(upi);
+    const ph = phone === undefined ? u.phone : cleanPhone(phone);
+    const em = email === undefined || !clean(email, 254) ? publicEmail(u.email) : cleanEmail(email);
+    if (!ph && !em) throw new HttpError(400, "Keep a mobile number or an email so you can log in");
+    if (ph && ph !== u.phone && this.q.userByPhone.get(ph)) throw new HttpError(409, "Another account already uses this mobile number");
+    if (em && em !== u.email && this.q.userByEmail.get(em)) throw new HttpError(409, "Another account already uses this email");
     this.db.transaction(() => {
       this.q.updateUser.run(n, v, userId);
+      this.q.setPhone.run(ph, userId);
+      this.q.setEmail.run(em || phoneEmail(ph), userId);
       // Keep linked trip members in step with the profile.
       for (const { id: tripId } of this.q.myTripIds.all(userId)) {
         const m = this.q.memberOfUser.get(tripId, userId);
@@ -271,7 +372,7 @@ export class Store {
         this.q.queueBackup.run(tripId);
       }
     });
-    return this.q.user.get(userId);
+    return this.user(userId);
   }
 
   setPassword(userId, pass, keepSessionHash) {
@@ -294,7 +395,7 @@ export class Store {
       this.q.deleteSession.run(tokenHash);
       return null;
     }
-    return { id: row.id, email: row.email, name: row.name, upi: row.upi };
+    return { id: row.id, email: publicEmail(row.email), phone: row.phone, name: row.name, upi: row.upi, avatar_v: row.avatar_v, no_password: Boolean(row.no_password) };
   }
 
   deleteSession(tokenHash) {
@@ -698,6 +799,7 @@ export class Store {
   state(tripId, user) {
     const { me } = this.access(tripId, user);
     const c = this.#compute(tripId);
+    const pics = new Map(this.q.memberAvatars.all(tripId).map((r) => [r.id, `/api/avatars/${r.uid}?v=${r.avatar_v}`]));
     return {
       trip: {
         id: c.trip.id,
@@ -712,6 +814,7 @@ export class Store {
         id: m.id,
         name: m.name,
         upi: m.upi,
+        avatar: pics.get(m.id) ?? null,
         joined: m.user_id != null,
         owner: m.user_id != null && m.user_id === c.trip.owner_id,
         balance: c.net.get(m.id) ?? 0,
