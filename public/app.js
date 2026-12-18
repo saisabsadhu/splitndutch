@@ -231,6 +231,7 @@ async function route() {
     route.loaded = true;
   }
   renderBar();
+  refreshBell();
   window.scrollTo(0, 0);
   document.body.classList.toggle("landing", !me && path === "/");
   if (path === "/forgot") return me ? go("/account") : renderForgot();
@@ -253,7 +254,11 @@ const nextPath = () => {
 };
 
 function renderBar() {
-  $("#me").innerHTML = me ? `<a href="/account" data-link class="who-link">${avatar(me.name, me.id, "sm", myPhoto())}<span>${esc(me.name.split(" ")[0])}</span></a>` : "";
+  $("#me").innerHTML = me
+    ? `<button type="button" class="bell" id="bell" aria-label="Notifications">🔔<span class="badge" hidden></span></button><a href="/account" data-link class="who-link">${avatar(me.name, me.id, "sm", myPhoto())}<span>${esc(me.name.split(" ")[0])}</span></a>`
+    : "";
+  $("#bell")?.addEventListener("click", notificationsDialog);
+  paintBell();
   paintAvatars($("#me"));
 }
 
@@ -407,6 +412,105 @@ function renderReset() {
       btn.disabled = false;
     }
   });
+}
+
+// ---------- notifications ----------
+
+let unread = 0;
+async function refreshBell() {
+  if (!me) return;
+  try {
+    unread = (await call("GET", "/api/notifications")).unread;
+  } catch {
+    return;
+  }
+  paintBell();
+}
+function paintBell() {
+  const b = $("#bell");
+  if (!b) return;
+  const badge = $(".badge", b);
+  badge.textContent = unread > 9 ? "9+" : String(unread);
+  badge.hidden = !unread;
+  b.setAttribute("aria-label", unread ? `${unread} new notifications` : "Notifications");
+}
+
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+async function currentSub() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+function keyBytes(b64) {
+  const s = b64.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64.length + 3) % 4);
+  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+}
+async function turnOnPush() {
+  const key = route.config?.push;
+  if (!key) throw new Error("Phone notifications aren't switched on yet");
+  if (!pushSupported()) {
+    if (isIOS() && !standalone()) throw new Error("On iPhone: tap Share → Add to Home Screen, open SplitnDutch from there, then turn this on");
+    throw new Error("This browser can't show notifications. Try Chrome.");
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Notifications are blocked. Allow them for this site in your browser settings.");
+  const reg = await navigator.serviceWorker.ready;
+  const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }));
+  await call("POST", "/api/push/subscribe", { endpoint: sub.endpoint });
+}
+
+async function notificationsDialog() {
+  let data;
+  try {
+    data = await call("GET", "/api/notifications");
+  } catch (err) {
+    return toast(err.message, true);
+  }
+  const sub = await currentSub().catch(() => null);
+  const canPush = Boolean(route.config?.push);
+  openDialog(
+    `<h2>Notifications</h2>
+     ${canPush && !sub
+       ? `<div class="push-offer"><div><b>📲 Get these on your phone</b><p class="muted small">We'll buzz you when someone adds an expense or payment you're part of.${isIOS() && !standalone() ? " On iPhone, first add SplitnDutch to your Home Screen (Share → Add to Home Screen) and open it from there." : ""}</p></div>
+          <button type="button" class="btn primary small" id="push-on">Turn on</button></div>`
+       : sub ? `<p class="muted tiny">📲 Phone notifications are on for this device. <button type="button" class="linkish tiny" id="push-off">Turn off</button></p>` : ""}
+     ${data.items.length
+       ? `<ul class="list notif">${data.items
+           .map((n) => `<li class="${n.read ? "" : "new"}">${n.trip_id ? `<a href="/t/${esc(n.trip_id)}" data-link>` : "<div>"}<span>${esc(n.text)}</span><span class="muted tiny">${ago(n.at)}</span>${n.trip_id ? "</a>" : "</div>"}</li>`)
+           .join("")}</ul>`
+       : `<p class="muted center">Nothing yet. You'll see it here when someone adds an expense or payment you're part of.</p>`}
+     <div class="row end"><button class="btn ghost" data-close>Close</button></div>`,
+    () => {},
+  );
+  const form = $("#dlg-form");
+  $$("a[data-link]", form).forEach((a) => a.addEventListener("click", () => dlg.close()));
+  $("#push-on", form)?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      await turnOnPush();
+      toast("Phone notifications are on 🎉");
+      notificationsDialog();
+    } catch (err) {
+      toast(err.message, true);
+      e.target.disabled = false;
+    }
+  });
+  $("#push-off", form)?.addEventListener("click", async () => {
+    const s = await currentSub();
+    if (s) {
+      await call("POST", "/api/push/unsubscribe", { endpoint: s.endpoint }).catch(() => {});
+      await s.unsubscribe().catch(() => {});
+    }
+    toast("Phone notifications are off for this device");
+    notificationsDialog();
+  });
+  if (data.unread) {
+    call("POST", "/api/notifications/read", {}).catch(() => {});
+    unread = 0;
+    paintBell();
+  }
 }
 
 // ---------- account ----------
@@ -718,6 +822,7 @@ async function openTrip(id) {
   render();
   pollTimer = setInterval(async () => {
     if (document.hidden || dlg.open || !state) return;
+    refreshBell();
     try {
       const next = await call("GET", tripPath());
       if (JSON.stringify(next) !== JSON.stringify(state)) {
@@ -1434,6 +1539,7 @@ document.addEventListener("click", (e) => {
 window.addEventListener("popstate", route);
 dlg.addEventListener("click", (e) => e.target === dlg && dlg.close());
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshBell();
   if (!document.hidden && state && !dlg.open) call("GET", tripPath()).then((s) => ((state = s), render())).catch(() => {});
 });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

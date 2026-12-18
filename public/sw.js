@@ -2,7 +2,7 @@
 // - Pages and files come from the network when online, from the cache when offline.
 // - Trip data (GET /api/...) is network-first, with the last copy shown when offline.
 // - Changes (POST/PUT/DELETE) always go to the network.
-const SHELL = "snd-shell-v6";
+const SHELL = "snd-shell-v7";
 const DATA = "snd-data-v2";
 const FILES = ["/", "/app.js", "/style.css", "/icon.svg", "/icon-192.png", "/manifest.webmanifest"];
 
@@ -49,5 +49,38 @@ self.addEventListener("fetch", (e) => {
         return res;
       })
       .catch(() => caches.match(key).then((hit) => hit ?? Response.error())),
+  );
+});
+
+// Phone notifications: the push is empty, so fetch the newest notification and show it.
+self.addEventListener("push", (e) => {
+  e.waitUntil(
+    fetch("/api/notifications", { credentials: "same-origin", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((data) => {
+        const n = data?.items?.find((x) => !x.read) ?? data?.items?.[0];
+        const more = data?.unread > 1 ? ` (+${data.unread - 1} more)` : "";
+        return self.registration.showNotification("SplitnDutch", {
+          body: n ? n.text + more : "You have a new update on a trip",
+          icon: "/icon-192.png",
+          badge: "/icon-192.png",
+          tag: "snd-update",
+          renotify: true,
+          data: { url: n?.trip_id ? `/t/${n.trip_id}` : "/" },
+        });
+      }),
+  );
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = e.notification.data?.url ?? "/";
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      const open = list.find((c) => new URL(c.url).origin === location.origin);
+      if (open) return open.focus().then((c) => c.navigate(url));
+      return self.clients.openWindow(url);
+    }),
   );
 });

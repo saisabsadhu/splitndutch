@@ -7,6 +7,7 @@ import { openDb } from "./db.js";
 import { HttpError } from "./store.js";
 import { createApi, logRequest, parseBody, SECURITY_HEADERS, MAX_JSON, MAX_UPLOAD } from "./api.js";
 import { pushBackups, pushMail, BACKUP_DELAY_MS } from "./backup.js";
+import { pushNotifications } from "./push.js";
 import { log, errorFields } from "./log.js";
 
 const PUBLIC_DIR = new URL("../public/", import.meta.url).pathname;
@@ -39,20 +40,21 @@ function loadStatic() {
   return files;
 }
 
-export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {}, google = {}, fetchFn, adminToken = process.env.ADMIN_TOKEN ?? "" } = {}) {
+export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {}, google = {}, fetchFn, adminToken = process.env.ADMIN_TOKEN ?? "", push = { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY, subject: process.env.PUBLIC_URL || "https://splitndutch.splitndutch.workers.dev" } } = {}) {
   const store = openDb(dbFile);
   const files = loadStatic();
-  const api = createApi(store, { writesPerMinute, authPerMinute, google, adminToken, mailOn: Boolean(sheets.url), ...(fetchFn ? { fetchFn } : {}) });
+  const api = createApi(store, { writesPerMinute, authPerMinute, google, adminToken, mailOn: Boolean(sheets.url), pushKey: push.publicKey && push.privateKey ? push.publicKey : "", ...(fetchFn ? { fetchFn } : {}) });
 
   // Like the Worker's alarm: emails go out within a second, Sheet updates are batched.
   let backupTimer = null;
   let dueAt = 0;
   let running = false;
   if (sheets.url && store.seedBackupsOnce(sheets.url)) setTimeout(() => scheduleBackup(), 0);
+  const pushOn = Boolean(push.publicKey && push.privateKey);
   function scheduleBackup() {
-    if (!sheets.url) return;
-    if (!store.pendingMail().length && !store.pendingBackups().length) return;
-    const want = Date.now() + (store.pendingMail().length ? 1_000 : BACKUP_DELAY_MS);
+    const soon = (sheets.url && store.pendingMail().length > 0) || (pushOn && store.pendingPushes().length > 0);
+    if (!soon && !(sheets.url && store.pendingBackups().length)) return;
+    const want = Date.now() + (soon ? 1_000 : BACKUP_DELAY_MS);
     if (backupTimer && dueAt <= want) return;
     clearTimeout(backupTimer);
     dueAt = want;
@@ -60,7 +62,10 @@ export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerM
       backupTimer = null;
       if (running) return scheduleBackup();
       running = true;
-      const results = await Promise.allSettled([pushMail(store, sheets), pushBackups(store, sheets)]);
+      const results = await Promise.allSettled([
+        pushNotifications(store, { ...push, fetchFn: push.fetchFn ?? fetch }),
+        ...(sheets.url ? [pushMail(store, sheets), pushBackups(store, sheets)] : []),
+      ]);
       running = false;
       if (results.some((r) => r.status === "rejected")) {
         // failures are already logged; try again in a while

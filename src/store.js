@@ -125,7 +125,26 @@ CREATE TABLE password_resets (
 ALTER TABLE users ADD COLUMN welcomed INTEGER NOT NULL DEFAULT 0;
 `;
 
-const MIGRATIONS = [V2, V3, V4];
+// Version 5: in-app notifications and phone (web push) subscriptions.
+const V5 = `
+CREATE TABLE notifications (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  trip_id TEXT REFERENCES trips(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  read INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX notifications_user ON notifications(user_id, id);
+CREATE TABLE push_subs (
+  endpoint TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE push_queue (user_id INTEGER PRIMARY KEY);
+`;
+
+const MIGRATIONS = [V2, V3, V4, V5];
 export const MAX_MAIL_TRIES = 6;
 export const MAIL_PER_DAY = 60; // Gmail's free limit is about 100 a day
 
@@ -290,6 +309,21 @@ export class Store {
                        u.created_at, (SELECT COUNT(*) FROM members m WHERE m.user_id = u.id) AS trips,
                        (SELECT MAX(s.expires_at) FROM sessions s WHERE s.user_id = u.id) AS session_until
                      FROM users u ORDER BY u.id`),
+      entryShares: p("SELECT member_id, amount FROM shares WHERE entry_id = ?"),
+      entryPayers: p("SELECT member_id, amount FROM payers WHERE entry_id = ?"),
+      insertNotification: p("INSERT INTO notifications (user_id, trip_id, text) VALUES (?, ?, ?)"),
+      notifications: p(`SELECT n.id, n.trip_id, n.text, n.at, n.read FROM notifications n
+                         WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 40`),
+      unreadCount: p("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read = 0"),
+      markRead: p("UPDATE notifications SET read = 1 WHERE user_id = ? AND read = 0"),
+      pruneNotifications: p("DELETE FROM notifications WHERE user_id = ? AND id < (SELECT MIN(id) FROM (SELECT id FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 200))"),
+      addPushSub: p("INSERT OR REPLACE INTO push_subs (endpoint, user_id) VALUES (?, ?)"),
+      removePushSub: p("DELETE FROM push_subs WHERE endpoint = ?"),
+      pushSubs: p("SELECT endpoint FROM push_subs WHERE user_id = ?"),
+      pushSubCount: p("SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?"),
+      queuePush: p("INSERT OR IGNORE INTO push_queue (user_id) VALUES (?)"),
+      pushQueue: p("SELECT user_id FROM push_queue"),
+      unqueuePush: p("DELETE FROM push_queue WHERE user_id = ?"),
       queueMail: p("INSERT INTO mail_outbox (to_addr, subject, body, kind) VALUES (?, ?, ?, ?)"),
       pendingMail: p(`SELECT id, to_addr, subject, body, kind, tries FROM mail_outbox ORDER BY id LIMIT 20`),
       mailDone: p("DELETE FROM mail_outbox WHERE id = ?"),
@@ -704,6 +738,7 @@ export class Store {
       const id = Number(lastInsertRowid);
       this.#writeEntry(id, e);
       this.note(trip.id, user, "expense.add", `Added “${e.description}” ${fmt(e.amount)} paid by ${e.payerText}`);
+      this.#notifyInvolved(trip, user, e, (m) => `${user.name} added “${e.description}” ${cur(trip, e.amount)} in ${trip.name}${mine(trip, e, m)}`);
       return id;
     });
   }
@@ -713,6 +748,7 @@ export class Store {
     const old = this.q.entry.get(entryId, trip.id);
     if (!old || old.kind !== "expense") throw new HttpError(404, "That expense was deleted or doesn't exist");
     const e = this.#expenseInput(trip.id, body);
+    const before = this.#involvement(old.id);
     this.db.transaction(() => {
       this.q.updateEntry.run(e.description, e.amount, e.mainPayer, e.mode, e.category, e.note, e.date, old.id, trip.id);
       this.q.clearShares.run(old.id);
@@ -720,6 +756,12 @@ export class Store {
       this.#writeEntry(old.id, e);
       const was = old.amount !== e.amount ? ` (was ${fmt(old.amount)})` : "";
       this.note(trip.id, user, "expense.edit", `Edited “${e.description}” ${fmt(e.amount)}${was}`);
+      // Tell everyone who was or is now part of it.
+      this.#notifyInvolved(trip, user, { payers: [...e.payers, ...before.payers.map((x) => ({ ...x, amount: 0 }))], shares: e.shares, extra: before.shares }, (m) =>
+        e.shares.some((x) => x.memberId === m) || e.payers.some((x) => x.memberId === m)
+          ? `${user.name} edited “${e.description}” in ${trip.name}, now ${cur(trip, e.amount)}${mine(trip, e, m)}`
+          : `${user.name} took you out of “${e.description}” in ${trip.name}`,
+      );
     });
   }
 
@@ -737,6 +779,9 @@ export class Store {
       this.q.insertPayer.run(id, a.id, amount);
       this.q.insertShare.run(id, b.id, amount, amount);
       this.note(trip.id, user, "payment.add", `${a.name} paid ${b.name} ${fmt(amount)}`);
+      this.#notifyInvolved(trip, user, { payers: [{ memberId: a.id, amount }], shares: [{ memberId: b.id, amount }] }, (m) =>
+        m === b.id ? `💸 ${a.name} paid you ${cur(trip, amount)} (${trip.name})` : `${user.name} recorded that you paid ${b.name} ${cur(trip, amount)} (${trip.name})`,
+      );
       return id;
     });
   }
@@ -745,10 +790,56 @@ export class Store {
     const { trip } = this.access(tripId, user);
     const old = this.q.entry.get(entryId, trip.id);
     if (!old) throw new HttpError(404, "Already deleted");
+    const before = this.#involvement(old.id);
     this.db.transaction(() => {
       this.q.deleteEntry.run(old.id, trip.id);
+      this.#notifyInvolved(trip, user, before, () => `${user.name} deleted ${old.kind === "payment" ? "the payment" : ""} “${old.description}” ${cur(trip, old.amount)} in ${trip.name}`.replace("  ", " "));
       this.note(trip.id, user, `${old.kind}.delete`, `Deleted “${old.description}” ${fmt(old.amount)}`);
     });
+  }
+
+  // ---------- notifications ----------
+
+  #involvement(entryId) {
+    const toObj = (r) => ({ memberId: r.member_id, amount: r.amount });
+    return { payers: this.q.entryPayers.all(entryId).map(toObj), shares: this.q.entryShares.all(entryId).map(toObj) };
+  }
+
+  /** One notification for each signed-up person in payers/shares (except whoever made the change). */
+  #notifyInvolved(trip, actor, { payers = [], shares = [], extra = [] }, textFor) {
+    const ids = new Set([...payers, ...shares, ...extra].map((x) => x.memberId));
+    for (const memberId of ids) {
+      const m = this.q.member.get(memberId, trip.id);
+      if (!m?.user_id || m.user_id === actor.id) continue;
+      this.q.insertNotification.run(m.user_id, trip.id, textFor(memberId).slice(0, 300));
+      this.q.pruneNotifications.run(m.user_id, m.user_id);
+      if (this.q.pushSubCount.get(m.user_id).n) this.q.queuePush.run(m.user_id);
+    }
+  }
+
+  notifications(user) {
+    return { items: this.q.notifications.all(user.id).map((n) => ({ ...n, read: Boolean(n.read) })), unread: this.q.unreadCount.get(user.id).n };
+  }
+
+  markNotificationsRead(user) {
+    this.q.markRead.run(user.id);
+  }
+
+  addPushSub(user, endpoint) {
+    this.q.addPushSub.run(endpoint, user.id);
+  }
+
+  removePushSub(endpoint) {
+    this.q.removePushSub.run(endpoint);
+  }
+
+  /** Users with new notifications to buzz, each with their phone/browser endpoints. */
+  pendingPushes() {
+    return this.q.pushQueue.all().map(({ user_id }) => ({ userId: user_id, endpoints: this.q.pushSubs.all(user_id).map((r) => r.endpoint) }));
+  }
+
+  pushDone(userId) {
+    this.q.unqueuePush.run(userId);
   }
 
   // ---------- bill photos ----------
@@ -1002,6 +1093,22 @@ export class Store {
   backupDone(tripId) {
     this.q.unqueueBackup.run(tripId);
   }
+}
+
+const SYMBOLS = { INR: "₹", USD: "$", EUR: "€", GBP: "£" };
+/** "₹1,250" for notifications. */
+function cur(trip, minor) {
+  const sym = SYMBOLS[trip.currency];
+  return sym ? `${sym}${fmt(minor)}` : `${fmt(minor)} ${trip.currency}`;
+}
+/** " · your share ₹300" / " · you paid ₹900" for one member of an expense. */
+function mine(trip, e, memberId) {
+  const share = e.shares.find((x) => x.memberId === memberId)?.amount ?? 0;
+  const paid = e.payers.find((x) => x.memberId === memberId)?.amount ?? 0;
+  const parts = [];
+  if (paid) parts.push(`you paid ${cur(trip, paid)}`);
+  if (share) parts.push(`your share ${cur(trip, share)}`);
+  return parts.length ? ` · ${parts.join(", ")}` : "";
 }
 
 function fmt(minor) {

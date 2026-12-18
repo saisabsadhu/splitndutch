@@ -44,7 +44,7 @@ async function signup(name) {
 
 test("accounts: sign up, log in, wrong password, log out", async () => {
   const anon = client();
-  assert.deepEqual((await anon.call("GET", "/api/me")).data, { user: null, trips: [], config: { google: false, mail: false } });
+  assert.deepEqual((await anon.call("GET", "/api/me")).data, { user: null, trips: [], config: { google: false, mail: false, push: null } });
   assert.equal((await anon.call("POST", "/api/trips", { name: "x" })).status, 401);
 
   const asha = await signup("Asha");

@@ -4,6 +4,7 @@ import { parseAmount, parseWeight } from "./money.js";
 import { hashPassword, verifyPassword, randomToken, sha256, parseCookies, sessionCookie, clearCookie, SESSION_COOKIE, SESSION_DAYS } from "./auth.js";
 import { log, errorFields } from "./log.js";
 import { authUrl, exchangeCode, fetchPicture, OAUTH_COOKIE } from "./google.js";
+import { allowedEndpoint } from "./push.js";
 
 export const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -119,7 +120,7 @@ function csv(state) {
  *   response = { status, data, cookies? } for JSON, or { status, body, headers } for files.
  * Throws HttpError for anything the user should see.
  */
-export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch, adminToken = "", mailOn = false } = {}) {
+export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch, adminToken = "", mailOn = false, pushKey = "" } = {}) {
   const googleOn = Boolean(google.clientId && google.clientSecret);
   const allowWrite = rateLimiter({ perMinute: writesPerMinute });
   const allowAuth = rateLimiter({ perMinute: authPerMinute });
@@ -306,7 +307,7 @@ SplitnDutch`,
 
     const { user, hash } = await currentSession(header);
     if (root === "me" && !a && method === "GET") {
-      return { status: 200, data: { user, trips: user ? store.myTrips(user) : [], config: { google: googleOn, mail: mailOn } } };
+      return { status: 200, data: { user, trips: user ? store.myTrips(user) : [], config: { google: googleOn, mail: mailOn, push: pushKey || null } } };
     }
     if (!user) throw new HttpError(401, "Please log in");
     ctx.user = user.id;
@@ -329,6 +330,32 @@ SplitnDutch`,
         const next = String(body.next ?? "");
         if (next.length < 8 || next.length > 200) throw new HttpError(400, "Use a new password with at least 8 characters");
         store.setPassword(user.id, await hashPassword(next), hash);
+        return { status: 200, data: { ok: true } };
+      }
+      throw new HttpError(404, "Not found");
+    }
+
+    if (root === "notifications") {
+      if (!a && method === "GET") return { status: 200, data: store.notifications(user) };
+      if (a === "read" && method === "POST") {
+        store.markNotificationsRead(user);
+        return { status: 200, data: { ok: true } };
+      }
+      throw new HttpError(404, "Not found");
+    }
+
+    if (root === "push" && method === "POST") {
+      const body = await readBody();
+      const endpoint = String(body.endpoint ?? "");
+      if (!allowedEndpoint(endpoint) || endpoint.length > 1000) throw new HttpError(400, "This browser's notification service isn't supported");
+      if (a === "subscribe") {
+        if (!pushKey) throw new HttpError(503, "Phone notifications aren't switched on yet");
+        store.addPushSub(user, endpoint);
+        log.info("push subscribed", { host: new URL(endpoint).hostname });
+        return { status: 200, data: { ok: true } };
+      }
+      if (a === "unsubscribe") {
+        store.removePushSub(endpoint);
         return { status: 200, data: { ok: true } };
       }
       throw new HttpError(404, "Not found");
