@@ -42,3 +42,16 @@ test("admin list is off when no token is configured", async () => {
   assert.equal(r.status, 404);
   s2.close();
 });
+
+test("admin can rename a user everywhere", async () => {
+  const signup = await fetch(`${base}/api/auth/signup`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: "9876505555", password: "password1", name: "Rahul" }) });
+  const cookie = signup.headers.get("set-cookie").split(";")[0];
+  const { user } = await signup.json();
+  const trip = await fetch(`${base}/api/trips`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify({ name: "Goa" }) }).then((r) => r.json());
+  const r = await fetch(`${base}/api/admin/users/${user.id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ name: "Rohit" }) });
+  assert.equal(r.status, 200);
+  assert.equal((await fetch(`${base}/api/me`, { headers: { Cookie: cookie } }).then((x) => x.json())).user.name, "Rohit");
+  const st = await fetch(`${base}/api/trips/${trip.id}`, { headers: { Cookie: cookie } }).then((x) => x.json());
+  assert.ok(st.members.some((m) => m.name === "Rohit") && !st.members.some((m) => m.name === "Rahul"));
+  assert.equal((await fetch(`${base}/api/admin/users/${user.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 404);
+});

@@ -174,6 +174,15 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
         }
         return { status: 200, data: { queued: query.get("send") === "1", recipients: list.map((u) => ({ name: u.name, email: u.email })), preview: welcomeMail("<name>", origin) } };
       }
+      // Owner fix-ups: rename someone (their account and their name on every trip).
+      if (a === "users" && b && method === "PATCH") {
+        const target = store.user(Number(b));
+        if (!target) throw new HttpError(404, "No such user");
+        const body = await readBody();
+        const updated = store.updateProfile(target.id, { name: body.name });
+        log.info("admin renamed user", { userId: target.id });
+        return { status: 200, data: { user: updated } };
+      }
       if (a === "users" && method === "GET") {
         log.info("admin listed users", { ip });
         return { status: 200, data: { users: store.adminUsers() } };
