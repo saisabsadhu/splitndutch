@@ -380,3 +380,13 @@ img.av { object-fit: cover; background: var(--line); }
 .notif li.new a, .notif li.new > div { background: color-mix(in srgb, var(--green) 7%, transparent); font-weight: 600; }
 .push-offer { display: flex; gap: 12px; align-items: center; padding: 12px; border-radius: 14px; background: color-mix(in srgb, var(--upi) 8%, var(--paper)); border: 1px solid color-mix(in srgb, var(--upi) 25%, var(--line)); margin-bottom: 10px; }
 .push-offer p { margin: 2px 0 0; }
+
+/* ---------- two-step delete ---------- */
+.confirm-dlg { border: 0; border-radius: 20px; padding: 22px; width: min(92vw, 420px); background: var(--paper); color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.confirm-dlg::backdrop { background: rgba(10, 15, 25, .55); }
+.confirm-dlg h2 { margin: 0; }
+.confirm-dlg .warn-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--coral) 14%, transparent); color: var(--coral); font-weight: 900; font-size: 1.4rem; }
+.confirm-dlg .check { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--coral) 7%, var(--paper)); border: 1px solid color-mix(in srgb, var(--coral) 25%, transparent); cursor: pointer; }
+.confirm-dlg .row.end { margin-top: 4px; }
+.btn.danger-solid { background: var(--coral); border-color: var(--coral); color: #fff; }
+.btn.danger-solid:disabled { opacity: .4; cursor: not-allowed; }

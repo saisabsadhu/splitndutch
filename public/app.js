@@ -1016,7 +1016,9 @@ const wire = {
     $$("[data-del-member]").forEach((b) =>
       b.addEventListener("click", () => {
         const m = memberOf(Number(b.dataset.delMember));
-        if (confirm(`Remove ${m.name} from this trip?`)) mutate("DELETE", `/members/${m.id}`, undefined, `Removed ${m.name}`);
+        confirmStep({ title: `Remove ${m.name} from this trip?`, detail: "They won't be able to see the trip any more. You can add them again later.", action: "Remove" }).then(
+          (yes) => yes && mutate("DELETE", `/members/${m.id}`, undefined, `Removed ${m.name}`),
+        );
       }),
     );
     $$("[data-edit-member]").forEach((b) => b.addEventListener("click", () => memberDialog(memberOf(Number(b.dataset.editMember)))));
@@ -1027,7 +1029,13 @@ const wire = {
       mutate("PATCH", "", Object.fromEntries(new FormData(e.target)), "Saved");
     });
     $("#del-trip")?.addEventListener("click", async () => {
-      if (!confirm(`Delete “${state.trip.name}” for everyone? This can't be undone.`)) return;
+      const yes = await confirmStep({
+        title: `Delete “${state.trip.name}” for everyone?`,
+        detail: "All its expenses, payments and bill photos will be gone for every member. This can't be undone. (Your Google Sheet backup keeps a copy if it's switched on.)",
+        action: "Delete trip",
+        typeToConfirm: state.trip.name,
+      });
+      if (!yes) return;
       try {
         await call("DELETE", tripPath());
         toast("Trip deleted");
@@ -1125,6 +1133,42 @@ function settleDialog(s) {
 
 // ---------- dialogs ----------
 
+/**
+ * Two-step confirmation for anything that deletes. Opens on top of any open dialog.
+ * The red button stays disabled until the person ticks "I confirm" (or types the
+ * trip's name, for deleting a whole trip). Resolves true only on a deliberate confirm.
+ */
+function confirmStep({ title, detail, action = "Delete", typeToConfirm = null }) {
+  return new Promise((resolve) => {
+    const box = document.createElement("dialog");
+    box.className = "confirm-dlg";
+    box.innerHTML = `<form method="dialog" class="stack" novalidate>
+      <div class="warn-icon" aria-hidden="true">!</div>
+      <h2>${esc(title)}</h2>
+      ${detail ? `<p class="muted">${esc(detail)}</p>` : ""}
+      ${typeToConfirm
+        ? `<label>Type <b>${esc(typeToConfirm)}</b> to confirm <input name="typed" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`
+        : `<label class="check"><input type="checkbox" name="ok"> <span>I confirm. I understand this can't be undone.</span></label>`}
+      <div class="row end"><button class="btn ghost" value="no">Cancel</button><button class="btn danger-solid" value="yes" disabled>${esc(action)}</button></div>
+    </form>`;
+    document.body.appendChild(box);
+    const form = $("form", box);
+    const go = $("button[value=yes]", box);
+    const ready = () =>
+      typeToConfirm ? form.typed.value.trim().toLowerCase() === typeToConfirm.trim().toLowerCase() : form.ok.checked;
+    form.addEventListener("input", () => (go.disabled = !ready()));
+    box.addEventListener("close", () => {
+      const yes = box.returnValue === "yes" && ready();
+      box.parentNode?.removeChild(box);
+      resolve(yes);
+    });
+    box.addEventListener("click", (e) => e.target === box && box.close("no"));
+    box.showModal();
+  });
+}
+
+
+
 let dialogGen = 0;
 function openDialog(html, onSubmit, { wide = false } = {}) {
   const gen = ++dialogGen;
@@ -1175,7 +1219,7 @@ function inviteDialog(fresh) {
     }
   });
   $("#rotate").addEventListener("click", async () => {
-    if (!confirm("Make a new invite link? The old link will stop working.")) return;
+    if (!(await confirmStep({ title: "Make a new invite link?", detail: "The old link will stop working for anyone who hasn't joined yet.", action: "Make new link" }))) return;
     if (await mutate("POST", "/invite", {}, "New link ready")) inviteDialog(false);
   });
 }
@@ -1217,7 +1261,10 @@ function paymentDialog(e) {
     `<h2>${esc(nameOf(e.payers[0]?.memberId))} paid ${esc(nameOf(e.shares[0]?.memberId))}</h2>
      <p class="amt big">${money(e.amount)}</p><p class="muted small">${niceDate(e.date)}</p>
      <div class="row end"><button class="btn danger" value="delete">Delete payment</button><button class="btn ghost" data-close>Close</button></div>`,
-    async () => (confirm("Delete this payment?") ? mutate("DELETE", `/payments/${e.id}`, undefined, "Payment deleted") : false),
+    async () =>
+      (await confirmStep({ title: "Delete this payment?", detail: `${nameOf(e.payers[0]?.memberId)} paid ${nameOf(e.shares[0]?.memberId)} ${plain(e.amount)}. Balances will go back to how they were before it.` }))
+        ? mutate("DELETE", `/payments/${e.id}`, undefined, "Payment deleted")
+        : false,
   );
 }
 
@@ -1248,7 +1295,10 @@ function detailDialog(e) {
         expenseDialog(e);
         return;
       }
-      if (submitter?.value === "delete") return confirm(`Delete “${e.description}”?`) ? mutate("DELETE", `/expenses/${e.id}`, undefined, "Deleted") : false;
+      if (submitter?.value === "delete")
+        return (await confirmStep({ title: `Delete “${e.description}”?`, detail: `${money(e.amount)} will be removed from everyone's balances, along with its bill photos.` }))
+          ? mutate("DELETE", `/expenses/${e.id}`, undefined, "Deleted")
+          : false;
     },
   );
   const refresh = () => {
@@ -1261,7 +1311,7 @@ function detailDialog(e) {
   });
   $$("[data-del-photo]").forEach((b) =>
     b.addEventListener("click", async () => {
-      if (confirm("Remove this bill photo?") && (await mutate("DELETE", `/receipts/${b.dataset.delPhoto}`, undefined, "Photo removed"))) refresh();
+      if ((await confirmStep({ title: "Remove this bill photo?", action: "Remove photo" })) && (await mutate("DELETE", `/receipts/${b.dataset.delPhoto}`, undefined, "Photo removed"))) refresh();
     }),
   );
 }
