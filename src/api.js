@@ -16,6 +16,20 @@ export const SECURITY_HEADERS = {
 
 const GOOGLE_ONLY = "google-only";
 
+const welcomeMail = (name, origin) => ({
+  subject: "Welcome to SplitnDutch 🏔️",
+  body: `Hi ${name},
+
+Thanks for joining SplitnDutch! Add your trip, invite friends with one link, and settle up by UPI at the end.
+
+One quick thing: add your UPI ID so friends can pay you back in one tap. Their UPI app opens with your ID and the amount already filled in.
+Add it here: ${origin}/account
+
+Happy travels,
+SplitnDutch
+${origin}`,
+});
+
 /** Compares secrets without leaking how much matched (hashes first, so lengths don't matter). */
 async function sameSecret(a, b) {
   const [x, y] = await Promise.all([sha256(String(a)), sha256(String(b))]);
@@ -105,7 +119,7 @@ function csv(state) {
  *   response = { status, data, cookies? } for JSON, or { status, body, headers } for files.
  * Throws HttpError for anything the user should see.
  */
-export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch, adminToken = "" } = {}) {
+export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch, adminToken = "", mailOn = false } = {}) {
   const googleOn = Boolean(google.clientId && google.clientSecret);
   const allowWrite = rateLimiter({ perMinute: writesPerMinute });
   const allowAuth = rateLimiter({ perMinute: authPerMinute });
@@ -148,6 +162,19 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
       if (!allowAuth(ip)) throw new HttpError(429, "Too many attempts. Wait a minute and try again.");
       const given = (header("authorization") ?? "").replace(/^Bearer\s+/i, "");
       if (!adminToken || adminToken.length < 24 || !(await sameSecret(given, adminToken))) throw new HttpError(404, "Not found");
+      // Queues the welcome email for everyone with an email who hasn't had it. ?send=1 to really queue; otherwise a dry run.
+      if (a === "welcome" && method === "POST") {
+        const list = store.unwelcomed();
+        if (query.get("send") === "1") {
+          if (!mailOn) throw new HttpError(409, "Email isn't set up");
+          for (const u of list) {
+            store.queueMail({ to: u.email, kind: "welcome", ...welcomeMail(u.name, origin) });
+            store.markWelcomed(u.id);
+          }
+          log.info("admin queued welcome emails", { count: list.length });
+        }
+        return { status: 200, data: { queued: query.get("send") === "1", recipients: list.map((u) => ({ name: u.name, email: u.email })), preview: welcomeMail("<name>", origin) } };
+      }
       if (a === "users" && method === "GET") {
         log.info("admin listed users", { ip });
         return { status: 200, data: { users: store.adminUsers() } };
@@ -202,6 +229,10 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
         if (password.length > 200) throw new HttpError(400, "That password is too long");
         const id = store.createUser({ email, phone, name: body.name, pass: await hashPassword(password) });
         log.info("user signed up", { userId: id });
+        if (email && mailOn) {
+          store.queueMail({ to: email, kind: "welcome", ...welcomeMail(store.user(id).name, origin) });
+          store.markWelcomed(id);
+        }
         return { status: 201, data: { user: store.user(id) }, cookies: [await startSession(id, secure)] };
       }
       if (a === "login") {
@@ -223,6 +254,42 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
         }
         return { status: 200, data: { user: store.user(row.id) }, cookies: [await startSession(row.id, secure)] };
       }
+      if (a === "forgot") {
+        // Same answer whether or not the account exists, so this can't be used to find accounts.
+        const answer = { status: 200, data: { ok: true, message: "If that email has an account, a reset link is on its way. Check your inbox (and spam) in a minute." } };
+        if (!mailOn) throw new HttpError(503, "Password reset by email isn't switched on yet. Ask the trip creator for help.");
+        const email = String(body.email ?? "").trim().toLowerCase();
+        if (!email.includes("@")) throw new HttpError(400, "Enter the email on your account. Accounts made with only a phone number can't reset by email; add an email in Account first.");
+        const row = store.userByEmail(email);
+        if (!row) return answer;
+        const token = randomToken(24);
+        if (!store.createReset(row.id, await sha256(token))) return answer;
+        store.queueMail({
+          to: email,
+          kind: "reset",
+          subject: "Reset your SplitnDutch password",
+          body: `Hi ${row.name},
+
+Someone (hopefully you) asked to reset your SplitnDutch password. Open this link within 30 minutes to choose a new one:
+
+${origin}/reset?t=${token}
+
+If you didn't ask for this, ignore this email; your password stays the same.
+
+SplitnDutch`,
+        });
+        log.info("password reset requested", { userId: row.id });
+        return answer;
+      }
+      if (a === "reset") {
+        const password = String(body.password ?? "");
+        if (password.length < 8 || password.length > 200) throw new HttpError(400, "Use a password with at least 8 characters");
+        const userId = store.takeReset(await sha256(String(body.token ?? "")));
+        if (!userId) throw new HttpError(400, "This reset link has expired or was already used. Ask for a new one.");
+        store.setPassword(userId, await hashPassword(password), null); // logs out every device
+        log.info("password reset", { userId });
+        return { status: 200, data: { user: store.user(userId) }, cookies: [await startSession(userId, secure)] };
+      }
       if (a === "logout") {
         const { hash } = await currentSession(header);
         if (hash) store.deleteSession(hash);
@@ -233,7 +300,7 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
 
     const { user, hash } = await currentSession(header);
     if (root === "me" && !a && method === "GET") {
-      return { status: 200, data: { user, trips: user ? store.myTrips(user) : [], config: { google: googleOn } } };
+      return { status: 200, data: { user, trips: user ? store.myTrips(user) : [], config: { google: googleOn, mail: mailOn } } };
     }
     if (!user) throw new HttpError(401, "Please log in");
     ctx.user = user.id;

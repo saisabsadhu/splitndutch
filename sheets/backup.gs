@@ -8,6 +8,11 @@
  *    Copy the web app URL.
  * 5. Give the app the URL and secret (see README: SHEETS_WEBHOOK_URL / SHEETS_SECRET).
  *
+ * It also sends the app's emails (welcome notes, password resets) from this
+ * Google account with MailApp, within Google's free daily limit (about 100).
+ * After pasting a new version: Deploy -> Manage deployments -> edit (pencil) ->
+ * Version: New version -> Deploy, so the same URL keeps working.
+ *
  * The app sends a trip about 15 seconds after any change. Each trip tab is
  * rewritten in full, so it always mirrors the app (edits made there are
  * overwritten; it's a copy, not a second place to edit).
@@ -22,6 +27,8 @@ function doPost(e) {
   if (!secret || body.secret !== secret) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "bad secret" }));
   }
+  // Email (welcome notes, password resets), sent from this Google account's Gmail.
+  if (body.mail) return sendMail(body.mail);
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -40,6 +47,18 @@ function doPost(e) {
     lock.releaseLock();
   }
   return ContentService.createTextOutput(JSON.stringify({ ok: true }));
+}
+
+function reply(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj));
+}
+
+function sendMail(m) {
+  var to = String(m.to || "");
+  if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to)) return reply({ ok: false, error: "bad address" });
+  if (MailApp.getRemainingDailyQuota() < 1) return reply({ ok: false, error: "daily email limit reached" });
+  MailApp.sendEmail({ to: to, subject: String(m.subject || "").slice(0, 200), body: String(m.body || ""), name: "SplitnDutch" });
+  return reply({ ok: true, mailed: true });
 }
 
 var LOG_TAB = "Activity log";

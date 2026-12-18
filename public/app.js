@@ -233,6 +233,8 @@ async function route() {
   renderBar();
   window.scrollTo(0, 0);
   document.body.classList.toggle("landing", !me && path === "/");
+  if (path === "/forgot") return me ? go("/account") : renderForgot();
+  if (path === "/reset") return renderReset();
   if (path === "/login" || path === "/signup") return me ? go(nextPath()) : renderAuth(path === "/signup");
   // New visitors (and invited friends) most likely need an account; links to a trip suggest they have one.
   if (!me && path === "/") return renderLanding();
@@ -286,7 +288,7 @@ function renderAuth(signup) {
       <label>Password <input name="password" type="password" required minlength="8" maxlength="200" autocomplete="${signup ? "new-password" : "current-password"}" placeholder="${signup ? "At least 8 characters" : ""}"></label>
       <p class="err" id="auth-err" role="alert">${esc(oauthError ?? "")}</p>
       <button class="btn primary big">${signup ? "Create account" : "Log in"}</button>
-      ${signup ? `<p class="muted tiny center">No OTPs, no spam. Your number is only used to log in.</p>` : `<p class="muted tiny center">Forgot your password? ${googleOn() ? "Use <b>Continue with Google</b> with the same email, or ask" : "Ask"} the trip creator to add you again under a new account.</p>`}
+      ${signup ? `<p class="muted tiny center">No OTPs, no spam. Your number is only used to log in.</p>` : `<p class="center small"><a href="/forgot" data-link>Forgot your password?</a></p>`}
       <p class="center muted small">${signup ? "Already have an account?" : "New here?"} <a href="/${signup ? "login" : "signup"}${esc(location.search.replace(/([?&])error=[^&]*&?/, "$1"))}" data-link>${signup ? "Log in" : "Create an account"}</a></p>
     </form>`;
   const form = $("#auth");
@@ -329,6 +331,79 @@ function renderAuth(signup) {
     } catch (ex) {
       const field = ex.status === 409 ? (f.phone ? "phone" : "email") : ex.status === 401 ? "password" : /mobile/i.test(ex.message) ? (signup ? "phone" : "login") : /email/i.test(ex.message) ? "email" : /password/i.test(ex.message) ? "password" : null;
       fail(ex.message, field);
+      btn.disabled = false;
+    }
+  });
+}
+
+// ---------- forgot / reset password ----------
+
+function renderForgot() {
+  document.title = "Forgot password · SplitnDutch";
+  state = null;
+  const mailOn = Boolean(route.config?.mail);
+  app.innerHTML = `
+    <section class="auth-hero">${MOUNTAINS}<h1>Forgot your password?</h1><p>It happens to the best trekkers.</p></section>
+    <form class="card pad stack auth" id="forgot" novalidate>
+      ${mailOn
+        ? `<p class="muted small">Enter the email on your account and we'll send you a link to set a new password.</p>
+           <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email" inputmode="email" autocapitalize="off" placeholder="you@gmail.com"></label>
+           <p class="err" role="alert"></p>
+           <p class="ok-box" id="sent" hidden></p>
+           <button class="btn primary big">Send reset link</button>`
+        : `<p class="muted">Reset by email isn't switched on yet.</p>`}
+      ${googleOn() ? `<div class="or"><span>or</span></div><a class="btn google big" href="/api/auth/google">${GOOGLE_SVG}<span>Continue with Google</span></a>` : ""}
+      <p class="muted tiny">Signed up with only a mobile number? Ask the trip creator to add you again under a new account. Next time, add an email in <b>Account</b> so you can reset it yourself.</p>
+      <p class="center small"><a href="/login" data-link>← Back to log in</a></p>
+    </form>`;
+  const form = $("#forgot");
+  if (!mailOn) return;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = form.email.value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) return formError(form, "Enter the email on your account, like you@gmail.com", "email");
+    formError(form, "");
+    const btn = $("button.primary", form);
+    btn.disabled = true;
+    try {
+      const r = await call("POST", "/api/auth/forgot", { email });
+      const sent = $("#sent");
+      sent.textContent = r.message;
+      sent.hidden = false;
+      btn.textContent = "Send again";
+    } catch (err) {
+      formError(form, err.message, "email");
+    }
+    btn.disabled = false;
+  });
+}
+
+function renderReset() {
+  document.title = "New password · SplitnDutch";
+  state = null;
+  const token = new URLSearchParams(location.search).get("t") ?? "";
+  app.innerHTML = `
+    <section class="auth-hero">${MOUNTAINS}<h1>Choose a new password</h1><p>Then you're straight back in.</p></section>
+    <form class="card pad stack auth" id="reset" novalidate>
+      <label>New password <input name="password" type="password" required minlength="8" maxlength="200" autocomplete="new-password" placeholder="At least 8 characters"></label>
+      <p class="err" role="alert"></p>
+      <button class="btn primary big">Save and log in</button>
+      <p class="muted tiny">This logs you out on every other device.</p>
+    </form>`;
+  const form = $("#reset");
+  wirePasswords(form);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (form.password.value.length < 8) return formError(form, "Use at least 8 characters for your password", "password");
+    const btn = $("button.primary", form);
+    btn.disabled = true;
+    try {
+      me = (await call("POST", "/api/auth/reset", { token, password: form.password.value })).user;
+      myTrips = (await call("GET", "/api/me")).trips;
+      toast("Password changed. Welcome back!");
+      go("/");
+    } catch (err) {
+      formError(form, err.message, "password");
       btn.disabled = false;
     }
   });

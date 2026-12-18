@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { openDb } from "./db.js";
 import { HttpError } from "./store.js";
 import { createApi, logRequest, parseBody, SECURITY_HEADERS, MAX_JSON, MAX_UPLOAD } from "./api.js";
-import { pushBackups, BACKUP_DELAY_MS } from "./backup.js";
+import { pushBackups, pushMail, BACKUP_DELAY_MS } from "./backup.js";
 import { log, errorFields } from "./log.js";
 
 const PUBLIC_DIR = new URL("../public/", import.meta.url).pathname;
@@ -21,7 +21,7 @@ const TYPES = {
 };
 
 // Page routes handled by the single-page app.
-const APP_ROUTES = /^\/(?:$|t\/|join\/|login$|signup$|account$)/;
+const APP_ROUTES = /^\/(?:$|t\/|join\/|login$|signup$|account$|forgot$|reset$)/;
 
 /** Load every static file once, pre-gzipped, with an ETag. Nothing touches disk per request. */
 function loadStatic() {
@@ -42,20 +42,33 @@ function loadStatic() {
 export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {}, google = {}, fetchFn, adminToken = process.env.ADMIN_TOKEN ?? "" } = {}) {
   const store = openDb(dbFile);
   const files = loadStatic();
-  const api = createApi(store, { writesPerMinute, authPerMinute, google, adminToken, ...(fetchFn ? { fetchFn } : {}) });
+  const api = createApi(store, { writesPerMinute, authPerMinute, google, adminToken, mailOn: Boolean(sheets.url), ...(fetchFn ? { fetchFn } : {}) });
 
+  // Like the Worker's alarm: emails go out within a second, Sheet updates are batched.
   let backupTimer = null;
+  let dueAt = 0;
+  let running = false;
   if (sheets.url && store.seedBackupsOnce(sheets.url)) setTimeout(() => scheduleBackup(), 0);
   function scheduleBackup() {
-    if (!sheets.url || backupTimer) return;
+    if (!sheets.url) return;
+    if (!store.pendingMail().length && !store.pendingBackups().length) return;
+    const want = Date.now() + (store.pendingMail().length ? 1_000 : BACKUP_DELAY_MS);
+    if (backupTimer && dueAt <= want) return;
+    clearTimeout(backupTimer);
+    dueAt = want;
     backupTimer = setTimeout(async () => {
       backupTimer = null;
-      try {
-        await pushBackups(store, sheets);
-      } catch {
-        scheduleBackup(); // retry later; failures are already logged
-      }
-    }, BACKUP_DELAY_MS);
+      if (running) return scheduleBackup();
+      running = true;
+      const results = await Promise.allSettled([pushMail(store, sheets), pushBackups(store, sheets)]);
+      running = false;
+      if (results.some((r) => r.status === "rejected")) {
+        // failures are already logged; try again in a while
+        dueAt = Date.now() + BACKUP_DELAY_MS;
+        backupTimer = setTimeout(() => ((backupTimer = null), scheduleBackup()), BACKUP_DELAY_MS);
+        backupTimer.unref?.();
+      } else scheduleBackup(); // anything queued meanwhile
+    }, want - Date.now());
     backupTimer.unref?.();
   }
 

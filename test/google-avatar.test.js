@@ -41,7 +41,7 @@ async function googleLogin(profile, next = "/t/abc") {
 const me = (session) => fetch(`${base}/api/me`, { headers: { Cookie: `snd_session=${session}` } }).then((r) => r.json());
 
 test("google sign-in: new user, picture, next page, bad state", async () => {
-  assert.deepEqual((await fetch(`${base}/api/me`).then((r) => r.json())).config, { google: true });
+  assert.deepEqual((await fetch(`${base}/api/me`).then((r) => r.json())).config, { google: true, mail: false });
   const r = await googleLogin({ sub: "g1", email: "Tashi@Gmail.com", name: "Tashi", picture: "https://lh3.googleusercontent.com/a/x=s96-c" });
   assert.equal(r.status, 302);
   assert.equal(r.location, "/t/abc");

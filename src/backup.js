@@ -43,9 +43,9 @@ async function checkReply(res, fetchFn) {
   let reply = res;
   const to = res.headers.get("location");
   if (res.status >= 300 && res.status < 400) {
-    if (!to) return;
+    if (!to) return null;
     const u = new URL(to);
-    if (u.protocol !== "https:" || u.hostname !== "script.googleusercontent.com") return;
+    if (u.protocol !== "https:" || u.hostname !== "script.googleusercontent.com") return null;
     reply = await fetchFn(u.href, { redirect: "manual" });
   }
   const text = await reply.text().catch(() => "");
@@ -53,7 +53,41 @@ async function checkReply(res, fetchFn) {
   try {
     data = JSON.parse(text);
   } catch {
-    return; // not our JSON (e.g. a Google page); the status check above already passed
+    return null; // not our JSON (e.g. a Google page); the status check above already passed
   }
   if (data && data.ok === false) throw new Error(`Sheet script refused the backup: ${data.error ?? "unknown error"}`);
+  return data;
+}
+
+/**
+ * Sends queued emails through the same Google script (MailApp, from the owner's Gmail;
+ * about 100 a day on a free account). Throws if any failed, so the caller retries.
+ */
+export async function pushMail(store, { url, secret, fetchFn = fetch }) {
+  if (!url) return 0;
+  let sent = 0;
+  let failed = 0;
+  for (const m of store.pendingMail()) {
+    try {
+      const res = await fetchFn(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secret, mail: { to: m.to_addr, subject: m.subject, body: m.body } }),
+        redirect: "manual",
+      });
+      if (res.status >= 400) throw new Error(`Mail script answered ${res.status}`);
+      const data = await checkReply(res, fetchFn);
+      // An older copy of the script ignores "mail" and says only {ok:true}.
+      if (data && data.mailed !== true) throw new Error("The Sheet script can't send email yet: paste the latest script and deploy a new version");
+      store.mailDone(m.id);
+      sent++;
+    } catch (err) {
+      failed++;
+      const dropped = store.mailFailed(m.id, m.tries);
+      log.warn(dropped ? "email dropped after retries" : "email failed", { kind: m.kind, ...errorFields(err) });
+    }
+  }
+  if (sent) log.info("email sent", { count: sent });
+  if (failed) throw new Error(`${failed} emails failed`);
+  return sent;
 }

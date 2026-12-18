@@ -106,7 +106,27 @@ ALTER TABLE users ADD COLUMN phone TEXT;
 CREATE UNIQUE INDEX users_phone ON users(phone);
 `;
 
-const MIGRATIONS = [V2, V3];
+// Version 4: email (sent through the Sheet's Google script) and password resets.
+const V4 = `
+CREATE TABLE mail_outbox (
+  id INTEGER PRIMARY KEY,
+  to_addr TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+ALTER TABLE users ADD COLUMN welcomed INTEGER NOT NULL DEFAULT 0;
+`;
+
+const MIGRATIONS = [V2, V3, V4];
+export const MAX_MAIL_TRIES = 6;
 
 export function migrate(db) {
   db.exec(V1);
@@ -269,6 +289,17 @@ export class Store {
                        u.created_at, (SELECT COUNT(*) FROM members m WHERE m.user_id = u.id) AS trips,
                        (SELECT MAX(s.expires_at) FROM sessions s WHERE s.user_id = u.id) AS session_until
                      FROM users u ORDER BY u.id`),
+      queueMail: p("INSERT INTO mail_outbox (to_addr, subject, body, kind) VALUES (?, ?, ?, ?)"),
+      pendingMail: p(`SELECT id, to_addr, subject, body, kind, tries FROM mail_outbox ORDER BY id LIMIT 20`),
+      mailDone: p("DELETE FROM mail_outbox WHERE id = ?"),
+      mailTried: p("UPDATE mail_outbox SET tries = tries + 1 WHERE id = ?"),
+      insertReset: p("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)"),
+      reset: p("SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?"),
+      deleteReset: p("DELETE FROM password_resets WHERE token_hash = ?"),
+      deleteUserResets: p("DELETE FROM password_resets WHERE user_id = ? OR expires_at < ?"),
+      recentResets: p("SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND expires_at > ?"),
+      unwelcomed: p(`SELECT id, name, email FROM users WHERE welcomed = 0 AND email NOT LIKE 'tel:%' ORDER BY id`),
+      setWelcomed: p("UPDATE users SET welcomed = 1 WHERE id = ?"),
       activityAll: p("SELECT id, at, actor, action, detail FROM activity WHERE trip_id = ? ORDER BY id"),
       insertActivity: p("INSERT INTO activity (trip_id, actor, action, detail) VALUES (?, ?, ?, ?)"),
       queueBackup: p("INSERT OR REPLACE INTO backup_queue (trip_id, queued_at) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))"),
@@ -898,6 +929,58 @@ export class Store {
       // Who did what, oldest first. The sheet appends new rows to a log that is never rewritten.
       log: this.q.activityAll.all(tripId).map((a) => ({ id: a.id, at: a.at, who: a.actor ?? "", action: a.action, detail: a.detail })),
     };
+  }
+
+  // ----- email (outbox, sent by the alarm through the Sheet script) -----
+
+  queueMail({ to, subject, body, kind }) {
+    this.q.queueMail.run(to, subject.slice(0, 200), body.slice(0, 20_000), kind);
+  }
+
+  pendingMail() {
+    return this.q.pendingMail.all();
+  }
+
+  mailDone(id) {
+    this.q.mailDone.run(id);
+  }
+
+  /** Counts a failed try; gives up on the message after MAX_MAIL_TRIES. Returns true if dropped. */
+  mailFailed(id, tries) {
+    if (tries + 1 >= MAX_MAIL_TRIES) {
+      this.q.mailDone.run(id);
+      return true;
+    }
+    this.q.mailTried.run(id);
+    return false;
+  }
+
+  /** Stores a one-time reset token (hash only) for 30 minutes. At most 3 live at once per user. */
+  createReset(userId, tokenHash) {
+    const now = new Date().toISOString();
+    if (this.q.recentResets.get(userId, now).n >= 3) return false;
+    this.q.insertReset.run(tokenHash, userId, new Date(Date.now() + 30 * 60_000).toISOString());
+    return true;
+  }
+
+  /** Uses up a reset token; returns the user id, or null if it's unknown or expired. */
+  takeReset(tokenHash) {
+    const row = this.q.reset.get(tokenHash);
+    if (!row) return null;
+    this.db.transaction(() => {
+      this.q.deleteReset.run(tokenHash);
+      this.q.deleteUserResets.run(row.user_id, new Date().toISOString());
+    });
+    return row.expires_at > new Date().toISOString() ? row.user_id : null;
+  }
+
+  /** Users with a real email who haven't had the welcome email yet. */
+  unwelcomed() {
+    return this.q.unwelcomed.all();
+  }
+
+  markWelcomed(userId) {
+    this.q.setWelcomed.run(userId);
   }
 
   /** For the app owner only (see /api/admin/users): who has signed up. */

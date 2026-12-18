@@ -68,6 +68,12 @@ Every API request is logged as one JSON line (`time, level, message, method, pat
 
 About 15 seconds after any change, the trip's tab is rewritten in full (people, balances, settle-up and every expense). A deleted trip's tab is renamed "Deleted …". The sheet is a copy: edits there are overwritten.
 
+### Email (free, through the same script)
+
+Once the Sheet backup is on, the app also sends email from the Google account that owns the script (Google allows about 100 a day for free): a welcome email when someone signs up with an email, and **Forgot password** links (valid 30 minutes, single use). After pasting a newer `backup.gs`, use **Deploy → Manage deployments → ✏️ → Version: New version → Deploy** so the URL stays the same, and allow the new "send email as you" permission. People who signed up with only a phone number can't reset by email; they can add an email in Account.
+
+Owner tools (need the `ADMIN_TOKEN` secret as a Bearer token): `GET /api/admin/users` lists sign-ups; `POST /api/admin/welcome` shows who would get the welcome email, and `?send=1` queues it.
+
 ## "Continue with Google" (optional)
 
 The button appears only once these two secrets are set. Creating them is free.
@@ -85,7 +91,7 @@ Signing in with Google whose email matches an existing account links to it; beca
 - Every trip API call checks that you're a member; outsiders get the same "not found" as for a trip that doesn't exist.
 - Writes must be JSON from the app's own origin, and are rate-limited per IP (sign-in attempts more strictly).
 - CSV exports and the Sheet backup neutralise text that a spreadsheet would run as a formula.
-- Phone numbers and emails aren't verified (SMS codes cost money). There is no SMS/email password reset; if Google login is set up, it's the way back in for anyone whose Google email matches their account.
+- Phone numbers and emails aren't verified (SMS codes cost money). Password reset works by email (when the Sheet script is set up) or through Google login; there is no SMS reset (SMS costs money in India).
 
 ## Code
 

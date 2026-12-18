@@ -364,3 +364,6 @@ img.av { object-fit: cover; background: var(--line); }
 .nudge .row input { flex: 1; min-width: 0; }
 .nudge .err { margin-top: 8px; }
 .nudge .tiny { margin: 8px 0 0; }
+
+.ok-box { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--green-soft); color: var(--green); font-weight: 600; font-size: .92rem; }
+.ok-box[hidden] { display: none; }

@@ -4,7 +4,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { migrate, Store, HttpError } from "./store.js";
 import { createApi, logRequest, parseBody, SECURITY_HEADERS, MAX_JSON, MAX_UPLOAD } from "./api.js";
-import { pushBackups, BACKUP_DELAY_MS } from "./backup.js";
+import { pushBackups, pushMail, BACKUP_DELAY_MS } from "./backup.js";
 import { log, errorFields } from "./log.js";
 
 /** Gives Store the same exec/prepare/transaction shape it gets from node:sqlite. */
@@ -45,7 +45,7 @@ export class Trips extends DurableObject {
     const db = adapt(ctx.storage);
     migrate(db);
     this.store = new Store(db);
-    this.api = createApi(this.store, { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }, adminToken: env.ADMIN_TOKEN ?? "" });
+    this.api = createApi(this.store, { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }, adminToken: env.ADMIN_TOKEN ?? "", mailOn: Boolean(env.SHEETS_WEBHOOK_URL) });
     if (env.SHEETS_WEBHOOK_URL && this.store.seedBackupsOnce(env.SHEETS_WEBHOOK_URL)) {
       ctx.blockConcurrencyWhile(() => this.scheduleBackup());
     }
@@ -91,13 +91,23 @@ export class Trips extends DurableObject {
   }
 
   async scheduleBackup() {
-    if (!this.env.SHEETS_WEBHOOK_URL || !this.store.pendingBackups().length) return;
-    if ((await this.ctx.storage.getAlarm()) == null) await this.ctx.storage.setAlarm(Date.now() + BACKUP_DELAY_MS);
+    if (!this.env.SHEETS_WEBHOOK_URL) return;
+    // Emails (like password resets) go out within a second or two; Sheet updates are batched.
+    const mail = this.store.pendingMail().length > 0;
+    if (!mail && !this.store.pendingBackups().length) return;
+    const want = Date.now() + (mail ? 1_000 : BACKUP_DELAY_MS);
+    const current = await this.ctx.storage.getAlarm();
+    if (current == null || current > want) await this.ctx.storage.setAlarm(want);
   }
 
   // Cloudflare retries a failed alarm automatically with backoff.
   async alarm() {
-    await pushBackups(this.store, { url: this.env.SHEETS_WEBHOOK_URL, secret: this.env.SHEETS_SECRET ?? "" });
+    const opts = { url: this.env.SHEETS_WEBHOOK_URL, secret: this.env.SHEETS_SECRET ?? "" };
+    const results = await Promise.allSettled([pushMail(this.store, opts), pushBackups(this.store, opts)]);
+    // Backups that were queued while this ran still need a later alarm.
+    await this.scheduleBackup();
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
   }
 }
 
