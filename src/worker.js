@@ -45,7 +45,7 @@ export class Trips extends DurableObject {
     const db = adapt(ctx.storage);
     migrate(db);
     this.store = new Store(db);
-    this.api = createApi(this.store, { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } });
+    this.api = createApi(this.store, { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }, adminToken: env.ADMIN_TOKEN ?? "" });
     if (env.SHEETS_WEBHOOK_URL && this.store.seedBackupsOnce(env.SHEETS_WEBHOOK_URL)) {
       ctx.blockConcurrencyWhile(() => this.scheduleBackup());
     }

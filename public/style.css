@@ -357,3 +357,10 @@ img.av { object-fit: cover; background: var(--line); }
 .note { background: color-mix(in srgb, var(--amber) 12%, transparent); padding: 10px 12px; border-radius: 12px; font-size: .9rem; }
 .paid-box { margin-top: 14px; padding: 12px; border: 1.5px dashed var(--line); border-radius: 14px; transition: border-color .3s, background .3s; }
 .paid-box.glow { border-color: var(--green); border-style: solid; background: var(--green-soft); }
+
+.nudge { position: relative; overflow: hidden; padding-top: 6px; border-color: color-mix(in srgb, var(--upi) 30%, var(--line)); }
+.nudge .flags { margin: 0 -12px 10px; height: 22px; }
+.nudge .flags i { width: 12px; height: 15px; }
+.nudge .row input { flex: 1; min-width: 0; }
+.nudge .err { margin-top: 8px; }
+.nudge .tiny { margin: 8px 0 0; }

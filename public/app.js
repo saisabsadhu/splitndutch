@@ -496,6 +496,43 @@ function renderLanding() {
 
 // ---------- home ----------
 
+// A welcome card for anyone without a UPI ID yet: thanks them and lets them add it right there.
+const nudgeKey = () => `snd-upi-later-${me.id}`;
+function upiNudge() {
+  if (me.upi) return "";
+  const later = Number(localStorage.getItem(nudgeKey()) || 0);
+  if (Date.now() - later < 3 * 24 * 3600 * 1000) return "";
+  return `<form class="card pad nudge" id="upi-nudge" novalidate>
+    ${FLAGS}
+    <h2>Thanks for joining, ${esc(me.name.split(" ")[0])}! 🙏</h2>
+    <p class="muted small">Add your UPI ID so friends can pay you back in one tap. Their UPI app opens with your ID and the amount already filled in.</p>
+    <div class="row nowrap"><input name="upi" maxlength="120" placeholder="98765 43210@ybl or name@okicici" autocapitalize="off" inputmode="email" aria-label="Your UPI ID"><button class="btn primary">Save</button></div>
+    <p class="err" role="alert"></p>
+    <p class="tiny muted">Find it in GPay, PhonePe or Paytm under your profile. You can change it anytime in <a href="/account" data-link>Account</a>. <button type="button" class="linkish tiny" id="upi-later">Later</button></p>
+  </form>`;
+}
+function wireUpiNudge(redraw) {
+  const form = $("#upi-nudge");
+  if (!form) return;
+  $$(".flags i", form).forEach((f, n) => f.style.setProperty("--i", n));
+  $("#upi-later").addEventListener("click", () => {
+    localStorage.setItem(nudgeKey(), String(Date.now()));
+    form.hidden = true;
+  });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const upi = form.upi.value.replace(/\s/g, "");
+    if (!/^[\w.\-]{2,}@[a-zA-Z][\w.\-]+$/.test(upi)) return formError(form, "That doesn't look like a UPI ID. Example: 9876543210@ybl", "upi");
+    try {
+      me = (await call("PATCH", "/api/me", { upi })).user;
+      toast("UPI ID saved. Friends can now pay you in one tap 🎉");
+      redraw();
+    } catch (err) {
+      formError(form, err.message, "upi");
+    }
+  });
+}
+
 async function renderHome() {
   document.title = "SplitnDutch";
   const draw = () => {
@@ -505,6 +542,7 @@ async function renderHome() {
         <h1>Hi ${esc(me.name.split(" ")[0])} 👋</h1>
         ${myTrips.length ? `<p class="muted">${owed > 0 ? `Overall you get back <b class="pos">${money(owed, "INR")}</b>` : owed < 0 ? `Overall you owe <b class="neg">${money(-owed, "INR")}</b>` : "You're all settled up."}</p>` : ""}
       </section>
+      ${upiNudge()}
       <button class="btn primary big" id="new">＋ New trip</button>
       ${myTrips.length
         ? `<ul class="trips">${myTrips
@@ -518,6 +556,7 @@ async function renderHome() {
             .join("")}</ul>`
         : `<div class="card pad center empty"><div class="big-emoji">🧳</div><p><b>No trips yet</b></p><p class="muted">Create one and share the invite link with your friends. If a friend sent you a link, just open it.</p></div>`}`;
     $("#new").addEventListener("click", newTripDialog);
+    wireUpiNudge(draw);
   };
   draw();
   try {

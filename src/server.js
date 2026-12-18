@@ -39,10 +39,10 @@ function loadStatic() {
   return files;
 }
 
-export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {}, google = {}, fetchFn } = {}) {
+export function createApp({ dbFile = ":memory:", writesPerMinute = 120, authPerMinute = 20, sheets = {}, google = {}, fetchFn, adminToken = process.env.ADMIN_TOKEN ?? "" } = {}) {
   const store = openDb(dbFile);
   const files = loadStatic();
-  const api = createApi(store, { writesPerMinute, authPerMinute, google, ...(fetchFn ? { fetchFn } : {}) });
+  const api = createApi(store, { writesPerMinute, authPerMinute, google, adminToken, ...(fetchFn ? { fetchFn } : {}) });
 
   let backupTimer = null;
   if (sheets.url && store.seedBackupsOnce(sheets.url)) setTimeout(() => scheduleBackup(), 0);

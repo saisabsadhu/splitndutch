@@ -15,6 +15,14 @@ export const SECURITY_HEADERS = {
 };
 
 const GOOGLE_ONLY = "google-only";
+
+/** Compares secrets without leaking how much matched (hashes first, so lengths don't matter). */
+async function sameSecret(a, b) {
+  const [x, y] = await Promise.all([sha256(String(a)), sha256(String(b))]);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.min(x.length, y.length); i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
+}
 export const MAX_JSON = 64 * 1024;
 export const MAX_UPLOAD = 1_600_000;
 
@@ -97,7 +105,7 @@ function csv(state) {
  *   response = { status, data, cookies? } for JSON, or { status, body, headers } for files.
  * Throws HttpError for anything the user should see.
  */
-export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch } = {}) {
+export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, google = {}, fetchFn = fetch, adminToken = "" } = {}) {
   const googleOn = Boolean(google.clientId && google.clientSecret);
   const allowWrite = rateLimiter({ perMinute: writesPerMinute });
   const allowAuth = rateLimiter({ perMinute: authPerMinute });
@@ -135,6 +143,18 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
     const redirect = (to, cookies = []) => ({ status: 302, body: "", headers: { Location: to, "Cache-Control": "no-store" }, cookies });
 
     // ----- Google sign-in -----
+    // ----- owner-only: list of sign-ups. Needs the ADMIN_TOKEN secret as a Bearer token. -----
+    if (root === "admin") {
+      if (!allowAuth(ip)) throw new HttpError(429, "Too many attempts. Wait a minute and try again.");
+      const given = (header("authorization") ?? "").replace(/^Bearer\s+/i, "");
+      if (!adminToken || adminToken.length < 24 || !(await sameSecret(given, adminToken))) throw new HttpError(404, "Not found");
+      if (a === "users" && method === "GET") {
+        log.info("admin listed users", { ip });
+        return { status: 200, data: { users: store.adminUsers() } };
+      }
+      throw new HttpError(404, "Not found");
+    }
+
     if (root === "auth" && a === "google" && method === "GET") {
       if (!googleOn) throw new HttpError(404, "Google sign-in isn't set up");
       const oauthCookie = (v, age) => `${OAUTH_COOKIE}=${v}; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;

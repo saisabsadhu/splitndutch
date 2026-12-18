@@ -265,6 +265,10 @@ export class Store {
       deleteReceipt: p("DELETE FROM receipts WHERE id = ? AND trip_id = ?"),
       // activity & backups
       activity: p("SELECT at, actor, action, detail FROM activity WHERE trip_id = ? ORDER BY id DESC LIMIT 150"),
+      adminUsers: p(`SELECT u.id, u.name, u.phone, u.email, u.upi IS NOT NULL AND u.upi <> '' AS has_upi, u.google_sub IS NOT NULL AS google,
+                       u.created_at, (SELECT COUNT(*) FROM members m WHERE m.user_id = u.id) AS trips,
+                       (SELECT MAX(s.expires_at) FROM sessions s WHERE s.user_id = u.id) AS session_until
+                     FROM users u ORDER BY u.id`),
       activityAll: p("SELECT id, at, actor, action, detail FROM activity WHERE trip_id = ? ORDER BY id"),
       insertActivity: p("INSERT INTO activity (trip_id, actor, action, detail) VALUES (?, ?, ?, ?)"),
       queueBackup: p("INSERT OR REPLACE INTO backup_queue (trip_id, queued_at) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))"),
@@ -894,6 +898,11 @@ export class Store {
       // Who did what, oldest first. The sheet appends new rows to a log that is never rewritten.
       log: this.q.activityAll.all(tripId).map((a) => ({ id: a.id, at: a.at, who: a.actor ?? "", action: a.action, detail: a.detail })),
     };
+  }
+
+  /** For the app owner only (see /api/admin/users): who has signed up. */
+  adminUsers() {
+    return this.q.adminUsers.all().map((u) => ({ ...u, email: publicEmail(u.email), has_upi: Boolean(u.has_upi), google: Boolean(u.google) }));
   }
 
   backupDone(tripId) {
