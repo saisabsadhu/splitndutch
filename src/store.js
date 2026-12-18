@@ -127,6 +127,7 @@ ALTER TABLE users ADD COLUMN welcomed INTEGER NOT NULL DEFAULT 0;
 
 const MIGRATIONS = [V2, V3, V4];
 export const MAX_MAIL_TRIES = 6;
+export const MAIL_PER_DAY = 60; // Gmail's free limit is about 100 a day
 
 export function migrate(db) {
   db.exec(V1);
@@ -933,8 +934,18 @@ export class Store {
 
   // ----- email (outbox, sent by the alarm through the Sheet script) -----
 
+  /**
+   * Queues an email. Capped at MAIL_PER_DAY so a flood of reset requests can't use up
+   * (or get flagged on) the owner's Gmail. Returns false when today's cap is reached.
+   */
   queueMail({ to, subject, body, kind }) {
+    const day = new Date().toISOString().slice(0, 10);
+    const key = `mail_count_${day}`;
+    const n = Number(this.db.prepare("SELECT value FROM meta WHERE key = ?").get(key)?.value ?? 0);
+    if (n >= MAIL_PER_DAY) return false;
+    this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, String(n + 1));
     this.q.queueMail.run(to, subject.slice(0, 200), body.slice(0, 20_000), kind);
+    return true;
   }
 
   pendingMail() {

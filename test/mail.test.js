@@ -37,8 +37,8 @@ test("welcome email on sign-up, and forgot-password by email", async () => {
   const signup = await post("/api/auth/signup", { email: "tashi@example.com", password: "first password", name: "Tashi" });
   assert.equal(signup.status, 201);
   const oldCookie = signup.headers.get("set-cookie").split(";")[0];
-  const welcome = await waitFor(() => mails.find((m) => m.to === "tashi@example.com" && /Welcome/.test(m.subject)));
-  assert.match(welcome.body, /\/account/);
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.equal(mails.length, 0, "no automatic welcome email (addresses aren't verified)");
 
   // Unknown email: same answer, no email.
   const before = mails.length;
@@ -71,7 +71,7 @@ test("admin welcome emails: dry run lists people, send queues each once", async 
   const dry = await fetch(`${base}/api/admin/welcome`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "{}" }).then((r) => r.json());
   assert.equal(dry.queued, false);
   assert.ok(!dry.recipients.some((u) => u.name === "Pema"), "phone-only users have no email");
-  assert.ok(!dry.recipients.some((u) => u.email === "tashi@example.com"), "already welcomed at sign-up");
+  assert.ok(dry.recipients.some((u) => u.email === "tashi@example.com"));
   assert.match(dry.preview.body, /UPI ID/);
 });
 
@@ -83,4 +83,11 @@ test("an old copy of the script (no email support) counts as a failure and is re
   assert.equal(store.pendingMail().length, 1);
   await assert.rejects(pushMail(store, { url: "https://script.google.com/x", secret: "s", fetchFn: old }));
   assert.equal(store.pendingMail().length, 0, "dropped after 6 tries");
+});
+
+test("emails per day are capped", async () => {
+  const { MAIL_PER_DAY } = await import("../src/store.js");
+  const store = openDb(":memory:");
+  for (let i = 0; i < MAIL_PER_DAY; i++) assert.equal(store.queueMail({ to: "a@example.com", subject: "s", body: "b", kind: "reset" }), true);
+  assert.equal(store.queueMail({ to: "a@example.com", subject: "s", body: "b", kind: "reset" }), false);
 });

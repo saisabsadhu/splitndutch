@@ -70,9 +70,9 @@ About 15 seconds after any change, the trip's tab is rewritten in full (people, 
 
 ### Email (free, through the same script)
 
-Once the Sheet backup is on, the app also sends email from the Google account that owns the script (Google allows about 100 a day for free): a welcome email when someone signs up with an email, and **Forgot password** links (valid 30 minutes, single use). After pasting a newer `backup.gs`, use **Deploy → Manage deployments → ✏️ → Version: New version → Deploy** so the URL stays the same, and allow the new "send email as you" permission. People who signed up with only a phone number can't reset by email; they can add an email in Account.
+Once the Sheet backup is on, the app also sends email from the Google account that owns the script (Google allows about 100 a day for free): **Forgot password** links (valid 30 minutes, single use). After pasting a newer `backup.gs`, use **Deploy → Manage deployments → ✏️ → Version: New version → Deploy** so the URL stays the same, and allow the new "send email as you" permission. People who signed up with only a phone number can't reset by email; they can add an email in Account.
 
-Owner tools (need the `ADMIN_TOKEN` secret as a Bearer token): `GET /api/admin/users` lists sign-ups; `POST /api/admin/welcome` shows who would get the welcome email, and `?send=1` queues it.
+Owner tools (need the `ADMIN_TOKEN` secret as a Bearer token): `GET /api/admin/users` lists sign-ups; `POST /api/admin/welcome` shows who would get the welcome email, and `?send=1` queues it (welcome emails are never automatic, since addresses are not verified). At most 60 emails a day are queued.
 
 ## "Continue with Google" (optional)
 

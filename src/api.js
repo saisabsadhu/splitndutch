@@ -168,8 +168,7 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
         if (query.get("send") === "1") {
           if (!mailOn) throw new HttpError(409, "Email isn't set up");
           for (const u of list) {
-            store.queueMail({ to: u.email, kind: "welcome", ...welcomeMail(u.name, origin) });
-            store.markWelcomed(u.id);
+            if (store.queueMail({ to: u.email, kind: "welcome", ...welcomeMail(u.name, origin) })) store.markWelcomed(u.id);
           }
           log.info("admin queued welcome emails", { count: list.length });
         }
@@ -229,10 +228,8 @@ export function createApi(store, { writesPerMinute = 120, authPerMinute = 20, go
         if (password.length > 200) throw new HttpError(400, "That password is too long");
         const id = store.createUser({ email, phone, name: body.name, pass: await hashPassword(password) });
         log.info("user signed up", { userId: id });
-        if (email && mailOn) {
-          store.queueMail({ to: email, kind: "welcome", ...welcomeMail(store.user(id).name, origin) });
-          store.markWelcomed(id);
-        }
+        // No automatic welcome email: addresses aren't verified, and mail goes out from the owner's Gmail.
+        // The in-app card does the welcoming; the owner can send welcome emails from /api/admin/welcome.
         return { status: 201, data: { user: store.user(id) }, cookies: [await startSession(id, secure)] };
       }
       if (a === "login") {
