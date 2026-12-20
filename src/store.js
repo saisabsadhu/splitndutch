@@ -1,7 +1,7 @@
 // Schema and all reads/writes. Knows nothing about the runtime: it gets a small
 // db object with exec(sql), prepare(sql) -> { get, all, run } and transaction(fn).
 // src/db.js supplies one for Node, src/worker.js one for Cloudflare.
-import { allocate, balances, settleUp } from "./money.js";
+import { allocate, balances, pairwiseDebts, settleUp } from "./money.js";
 
 // Version 1: the original link-only app. Kept as-is so existing data upgrades in place.
 const V1 = `
@@ -144,7 +144,10 @@ CREATE TABLE push_subs (
 CREATE TABLE push_queue (user_id INTEGER PRIMARY KEY);
 `;
 
-const MIGRATIONS = [V2, V3, V4, V5];
+// Version 6: per-trip choice to simplify debts (on by default).
+const V6 = `ALTER TABLE trips ADD COLUMN simplify INTEGER NOT NULL DEFAULT 1;`;
+
+const MIGRATIONS = [V2, V3, V4, V5, V6];
 export const MAX_MAIL_TRIES = 6;
 export const MAIL_PER_DAY = 60; // Gmail's free limit is about 100 a day
 
@@ -256,7 +259,8 @@ export class Store {
       deleteUserSessions: p("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?"),
       purgeSessions: p("DELETE FROM sessions WHERE expires_at < ?"),
       // trips
-      trip: p("SELECT id, name, currency, owner_id, invite_code, created_at FROM trips WHERE id = ?"),
+      trip: p("SELECT id, name, currency, owner_id, invite_code, created_at, simplify FROM trips WHERE id = ?"),
+      setSimplify: p("UPDATE trips SET simplify = ? WHERE id = ?"),
       tripByInvite: p("SELECT id, name, currency, owner_id, invite_code FROM trips WHERE invite_code = ?"),
       insertTrip: p("INSERT INTO trips (id, name, currency, owner_id, invite_code) VALUES (?, ?, ?, ?, ?)"),
       updateTrip: p("UPDATE trips SET name = ?, currency = ? WHERE id = ?"),
@@ -520,12 +524,17 @@ export class Store {
     return id;
   }
 
-  updateTrip(tripId, user, { name, currency }) {
+  updateTrip(tripId, user, { name, currency, simplify }) {
     const { trip } = this.access(tripId, user);
     const n = clean(name, 80) || trip.name;
     const cur = /^[A-Z]{3}$/.test(currency ?? "") ? currency : trip.currency;
+    const simp = typeof simplify === "boolean" ? Number(simplify) : trip.simplify;
     this.db.transaction(() => {
       this.q.updateTrip.run(n, cur, trip.id);
+      if (simp !== trip.simplify) {
+        this.q.setSimplify.run(simp, trip.id);
+        this.note(trip.id, user, "trip.simplify", simp ? "Turned on simplify debts (fewest payments)" : "Turned off simplify debts (everyone pays whoever they owe directly)");
+      }
       if (n !== trip.name) this.note(trip.id, user, "trip.rename", `Renamed the trip to “${n}”`);
       if (cur !== trip.currency) this.note(trip.id, user, "trip.currency", `Changed currency to ${cur}`);
     });
@@ -936,6 +945,7 @@ export class Store {
         createdAt: c.trip.created_at,
         invite: c.trip.invite_code,
         isOwner: c.trip.owner_id === user.id,
+        simplify: Boolean(c.trip.simplify),
       },
       me: me.id,
       members: c.members.map((m) => ({
@@ -952,7 +962,7 @@ export class Store {
       entries: c.entries,
       total: c.total,
       byCategory: c.byCategory,
-      settlements: settleUp(c.net),
+      settlements: c.trip.simplify ? settleUp(c.net) : pairwiseDebts(c.entries),
       activity: this.q.activity.all(tripId),
     };
   }
@@ -1017,7 +1027,7 @@ export class Store {
         shares: who(e.shares),
         note: e.note ?? "",
       })),
-      settleUp: settleUp(c.net).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
+      settleUp: (c.trip.simplify ? settleUp(c.net) : pairwiseDebts(c.entries)).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
       // Who did what, oldest first. The sheet appends new rows to a log that is never rewritten.
       log: this.q.activityAll.all(tripId).map((a) => ({ id: a.id, at: a.at, who: a.actor ?? "", action: a.action, detail: a.detail })),
     };

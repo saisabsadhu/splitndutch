@@ -66,6 +66,42 @@ export function settleUp(net) {
 }
 
 /**
+ * Who owes whom directly, without simplifying: for every expense each person owes
+ * the payer(s) their own share (split across several payers in proportion to what
+ * each paid). Payments count against those debts. Each pair is then netted, so A
+ * and B never owe each other at the same time. Totals match `balances`.
+ */
+export function pairwiseDebts(entries) {
+  const owe = new Map(); // "from>to" -> amount
+  const add = (from, to, amt) => {
+    if (from === to || !amt) return;
+    const k = `${from}>${to}`;
+    owe.set(k, (owe.get(k) ?? 0) + amt);
+  };
+  for (const e of entries) {
+    const payers = (e.payers ?? [{ memberId: e.paidBy, amount: e.amount }]).filter((p) => p.amount > 0);
+    if (!payers.length) continue;
+    for (const s of e.shares) {
+      const parts = allocate(s.amount, payers.map((p) => p.amount));
+      payers.forEach((p, i) => add(s.memberId, p.memberId, parts[i]));
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const [k, v] of owe) {
+    const [a, b] = k.split(">");
+    const pair = [a, b].sort().join("|");
+    if (seen.has(pair)) continue;
+    seen.add(pair);
+    const back = owe.get(`${b}>${a}`) ?? 0;
+    const conv = (x) => (/^\d+$/.test(x) ? Number(x) : x);
+    if (v > back) out.push({ from: conv(a), to: conv(b), amount: v - back });
+    else if (back > v) out.push({ from: conv(b), to: conv(a), amount: back - v });
+  }
+  return out.sort((x, y) => y.amount - x.amount || String(x.from).localeCompare(String(y.from)));
+}
+
+/**
  * Split `total` paise in proportion to `weights` (percent, shares…) using the
  * largest-remainder method, so the parts always add up to exactly `total`.
  * Ties go to the earlier entry, so the result is deterministic.

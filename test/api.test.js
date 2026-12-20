@@ -248,3 +248,23 @@ test("phone sign-up: Indian numbers in any format, login with phone or email", a
   assert.equal((await c.call("PATCH", "/api/me", { phone: "" })).data.user.phone, null);
   assert.equal((await c.call("PATCH", "/api/me", { phone: "+44 7700 900123" })).data.user.phone, "+447700900123");
 });
+
+test("simplify debts can be switched off per trip to show who owes whom directly", async () => {
+  const asha = await signup("Asha");
+  const { id } = (await asha.call("POST", "/api/trips", { name: "Pelling", members: ["Ben", "Cy"] })).data;
+  let s = (await asha.call("GET", `/api/trips/${id}`)).data;
+  assert.equal(s.trip.simplify, true);
+  const [a, b, c] = ["Asha", "Ben", "Cy"].map((nm) => s.members.find((m) => m.name === nm).id);
+  // Ben owes Asha 100, Cy owes Ben 100: simplified, Cy pays Asha once.
+  await asha.call("POST", `/api/trips/${id}/expenses`, { description: "Cab", amount: "100", paidBy: a, split: { mode: "exact", values: { [b]: "100" } } });
+  s = (await asha.call("POST", `/api/trips/${id}/expenses`, { description: "Tea", amount: "100", paidBy: b, split: { mode: "exact", values: { [c]: "100" } } })).data;
+  assert.deepEqual(s.settlements, [{ from: c, to: a, amount: 10000 }]);
+  s = (await asha.call("PATCH", `/api/trips/${id}`, { simplify: false })).data;
+  assert.equal(s.trip.simplify, false);
+  assert.deepEqual(s.settlements, [
+    { from: b, to: a, amount: 10000 },
+    { from: c, to: b, amount: 10000 },
+  ]);
+  assert.match(s.activity[0].detail, /Turned off simplify debts/);
+  assert.equal((await asha.call("PATCH", `/api/trips/${id}`, { simplify: true })).data.trip.simplify, true);
+});

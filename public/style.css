@@ -168,7 +168,7 @@ ul.list.compact > li { padding: 7px 0; }
 .amt.big { font-size: 2rem; margin: 6px 0; }
 .settle li { display: grid; gap: 8px; }
 .track { height: 6px; background: var(--line); border-radius: 99px; margin-top: 8px; overflow: hidden; }
-.track .bar { display: block; height: 100%; border-radius: 99px; width: 0; transition: width .4s; }
+.track .bar { display: block; height: 100%; border-radius: 99px; width: 0; margin: 0; padding: 0; max-width: none; transition: width .4s; }
 .history li { padding: 8px 0; }
 .detail-head { display: flex; gap: 12px; align-items: center; }
 .detail-head h2 { margin: 0; overflow-wrap: anywhere; }
@@ -390,3 +390,32 @@ img.av { object-fit: cover; background: var(--line); }
 .confirm-dlg .row.end { margin-top: 4px; }
 .btn.danger-solid { background: var(--coral); border-color: var(--coral); color: #fff; }
 .btn.danger-solid:disabled { opacity: .4; cursor: not-allowed; }
+
+/* ---------- simplify switch ---------- */
+.settle-head h2 { margin: 0; }
+.mode-note { margin: 4px 0 10px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch i { position: relative; width: 44px; height: 26px; border-radius: 999px; background: var(--line); transition: background .2s; flex: none; }
+.switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .2s; }
+.switch input:checked + i { background: var(--green); }
+.switch input:checked + i::after { transform: translateX(18px); }
+.switch input:focus-visible + i { outline: 3px solid color-mix(in srgb, var(--green) 40%, transparent); outline-offset: 2px; }
+
+/* ---------- install card ---------- */
+.install { display: flex; gap: 12px; align-items: center; }
+.install[hidden] { display: none; }
+.install-icon { font-size: 1.8rem; }
+.install p { margin: 2px 0 0; }
+.install-actions { display: grid; gap: 4px; justify-items: center; }
+
+/* ---------- phone polish ---------- */
+@media (max-width: 420px) {
+  main { padding: 4px 10px; gap: 12px; }
+  .pad { padding: 14px; }
+  .th-stats b { font-size: .92rem; }
+  .tabs button { font-size: .88rem; padding-inline: 6px; }
+  .row.end .btn { flex: 1; }
+  .settle li .row .btn { width: 100%; }
+}
+input, select, textarea { font-size: 16px; } /* stops iPhone zooming into fields */

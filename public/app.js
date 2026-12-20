@@ -675,6 +675,43 @@ function renderLanding() {
 
 // ---------- home ----------
 
+// ---------- install as a phone app ----------
+let installEvent = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installEvent = e;
+  if (location.pathname === "/" && me && !$("#install-card")) renderHome();
+});
+window.addEventListener("appinstalled", () => {
+  installEvent = null;
+  $("#install-card")?.setAttribute("hidden", "");
+  toast("Installed! Open SplitnDutch from your home screen 🎉");
+});
+function installCard() {
+  if (matchMedia("(display-mode: standalone)").matches || navigator.standalone) return "";
+  if (localStorage.getItem("snd-install-hide")) return "";
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (!installEvent && !ios) return "";
+  return `<div class="card pad install" id="install-card">
+    <span class="install-icon">📲</span>
+    <div class="grow"><b>Use it like an app</b>
+      <p class="muted small">${ios ? "Tap <b>Share</b> ⎋ at the bottom of Safari, then <b>Add to Home Screen</b>. Opens full screen, and lets you turn on notifications." : "Add SplitnDutch to your home screen: opens in one tap, full screen, and works on hill-station networks."}</p></div>
+    <div class="install-actions">${ios ? "" : `<button class="btn primary small" id="install-go">Install</button>`}<button class="linkish tiny" id="install-hide">Hide</button></div>
+  </div>`;
+}
+function wireInstall() {
+  $("#install-go")?.addEventListener("click", async () => {
+    if (!installEvent) return;
+    installEvent.prompt();
+    await installEvent.userChoice.catch(() => null);
+    installEvent = null;
+  });
+  $("#install-hide")?.addEventListener("click", () => {
+    localStorage.setItem("snd-install-hide", "1");
+    $("#install-card").hidden = true;
+  });
+}
+
 // A welcome card for anyone without a UPI ID yet: thanks them and lets them add it right there.
 const nudgeKey = () => `snd-upi-later-${me.id}`;
 function upiNudge() {
@@ -723,6 +760,7 @@ async function renderHome() {
       </section>
       ${upiNudge()}
       <button class="btn primary big" id="new">＋ New trip</button>
+      ${installCard()}
       ${myTrips.length
         ? `<ul class="trips">${myTrips
             .map(
@@ -735,6 +773,7 @@ async function renderHome() {
             .join("")}</ul>`
         : `<div class="card pad center empty"><div class="big-emoji">🧳</div><p><b>No trips yet</b></p><p class="muted">Create one and share the invite link with your friends. If a friend sent you a link, just open it.</p></div>`}`;
     $("#new").addEventListener("click", newTripDialog);
+    wireInstall();
     wireUpiNudge(draw);
   };
   draw();
@@ -917,7 +956,11 @@ const panels = {
     const cats = Object.entries(state.byCategory).sort((a, b) => b[1] - a[1]);
     return `
       <div class="card pad">
-        <h2>Settle up</h2>
+        <div class="spread settle-head"><h2>Settle up</h2>
+          <label class="switch" title="Simplify debts"><span class="small">Simplify debts</span><input type="checkbox" role="switch" id="simplify" ${state.trip.simplify ? "checked" : ""}><i aria-hidden="true"></i></label></div>
+        <p class="muted tiny mode-note">${state.trip.simplify
+          ? "On: the fewest payments that clear everyone, so you may pay someone you didn't owe directly."
+          : "Off: everyone pays back the exact person they owe, for what they actually shared."}</p>
         ${plan.length
           ? `<ul class="list settle">${plan
               .map((s, i) => {
@@ -927,7 +970,7 @@ const panels = {
                   <div class="row">${mineOut ? `<button class="btn small primary" data-settle="${i}">Settle up</button>` : mineIn ? `<button class="btn small primary" data-settle="${i}">Collect</button>` : `<button class="btn small" data-settle="${i}">Settle</button>`}</div></li>`;
               })
               .join("")}</ul>
-              <p class="muted small">The fewest payments that clear every balance. Tap <b>Settle up</b> to pay in your UPI app, then mark it paid.</p>`
+              <p class="muted small">Tap <b>Settle up</b> to pay in your UPI app, then mark it paid.</p>`
           : `<p class="muted">Everyone is settled up. 🎉</p>`}
         <button class="btn small ghost" id="record">Record a different payment</button>
       </div>
@@ -1004,6 +1047,9 @@ const wire = {
   },
   balances() {
     $$("[data-settle]").forEach((b) => b.addEventListener("click", () => settleDialog(state.settlements[Number(b.dataset.settle)])));
+    $("#simplify").addEventListener("change", (e) =>
+      mutate("PATCH", "", { simplify: e.target.checked }, e.target.checked ? "Debts simplified: fewest payments" : "Showing who owes whom directly"),
+    );
     $("#record").addEventListener("click", () => recordDialog(state.me, state.members.find((m) => m.id !== state.me)?.id, 0));
   },
   people() {
