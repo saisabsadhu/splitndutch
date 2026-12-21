@@ -2,7 +2,7 @@
 // - Pages and files come from the network when online, from the cache when offline.
 // - Trip data (GET /api/...) is network-first, with the last copy shown when offline.
 // - Changes (POST/PUT/DELETE) always go to the network.
-const SHELL = "snd-shell-v10";
+const SHELL = "snd-shell-v11";
 const DATA = "snd-data-v2";
 const FILES = ["/", "/app.js", "/style.css", "/icon.svg", "/icon-192.png", "/manifest.webmanifest"];
 

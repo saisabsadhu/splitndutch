@@ -147,7 +147,10 @@ CREATE TABLE push_queue (user_id INTEGER PRIMARY KEY);
 // Version 6: per-trip choice to simplify debts (on by default).
 const V6 = `ALTER TABLE trips ADD COLUMN simplify INTEGER NOT NULL DEFAULT 1;`;
 
-const MIGRATIONS = [V2, V3, V4, V5, V6];
+// Version 7: simplify debts is off unless the trip turns it on (Splitwise default).
+const V7 = `UPDATE trips SET simplify = 0;`;
+
+const MIGRATIONS = [V2, V3, V4, V5, V6, V7];
 export const MAX_MAIL_TRIES = 6;
 export const MAIL_PER_DAY = 60; // Gmail's free limit is about 100 a day
 
@@ -262,7 +265,7 @@ export class Store {
       trip: p("SELECT id, name, currency, owner_id, invite_code, created_at, simplify FROM trips WHERE id = ?"),
       setSimplify: p("UPDATE trips SET simplify = ? WHERE id = ?"),
       tripByInvite: p("SELECT id, name, currency, owner_id, invite_code FROM trips WHERE invite_code = ?"),
-      insertTrip: p("INSERT INTO trips (id, name, currency, owner_id, invite_code) VALUES (?, ?, ?, ?, ?)"),
+      insertTrip: p("INSERT INTO trips (id, name, currency, owner_id, invite_code, simplify) VALUES (?, ?, ?, ?, ?, 0)"),
       updateTrip: p("UPDATE trips SET name = ?, currency = ? WHERE id = ?"),
       setInvite: p("UPDATE trips SET invite_code = ? WHERE id = ?"),
       setOwner: p("UPDATE trips SET owner_id = ? WHERE id = ?"),
@@ -962,7 +965,7 @@ export class Store {
       entries: c.entries,
       total: c.total,
       byCategory: c.byCategory,
-      settlements: pairwiseDebts(c.entries), // Saisab wants plain "who owes whom", never simplified
+      settlements: c.trip.simplify ? settleUp(c.net) : pairwiseDebts(c.entries),
       activity: this.q.activity.all(tripId),
     };
   }
@@ -1027,7 +1030,7 @@ export class Store {
         shares: who(e.shares),
         note: e.note ?? "",
       })),
-      settleUp: pairwiseDebts(c.entries).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
+      settleUp: (c.trip.simplify ? settleUp(c.net) : pairwiseDebts(c.entries)).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
       // Who did what, oldest first. The sheet appends new rows to a log that is never rewritten.
       log: this.q.activityAll.all(tripId).map((a) => ({ id: a.id, at: a.at, who: a.actor ?? "", action: a.action, detail: a.detail })),
     };

@@ -952,16 +952,35 @@ const panels = {
   balances() {
     const rows = [...state.members].sort((a, b) => b.balance - a.balance);
     const max = Math.max(1, ...rows.map((m) => Math.abs(m.balance)));
-    const plan = state.settlements;
+    const plan = state.settlements.map((s, i) => ({ ...s, i }));
+    const owedToMe = plan.filter((s) => s.to === state.me);
+    const iOwe = plan.filter((s) => s.from === state.me);
+    const others = plan.filter((s) => s.from !== state.me && s.to !== state.me);
+    const who = (id) => state.members.find((m) => m.id === id) ?? { name: "?", id };
+    const debtRow = (s, other, text, cls, btn) => `<li class="spread ${cls}"><span class="flow">${avatar(other.name, other.id, "", other.avatar)}<span>${text}</span></span>
+              <span class="row nowrap"><b class="${cls === "mine-in" ? "pos" : "neg"}">${money(s.amount)}</b><button class="btn small ${cls === "mine-out" ? "primary" : ""}" data-settle="${s.i}">${btn}</button></span></li>`;
+    const inTotal = owedToMe.reduce((t, s) => t + s.amount, 0);
+    const outTotal = iOwe.reduce((t, s) => t + s.amount, 0);
     const cats = Object.entries(state.byCategory).sort((a, b) => b[1] - a[1]);
     return `
       <div class="card pad">
         <h2>Settle up</h2>
-        <p class="muted tiny mode-note">Each person pays back exactly who they owe, for what they shared.</p>
+        ${!owedToMe.length && !iOwe.length ? `<p class="muted">🎉 You're all settled up in this trip.</p>` : ""}
+        ${iOwe.length ? `<h3 class="neg">You owe ${money(outTotal)}</h3><ul class="list settle">${iOwe
+          .map((s) => { const o = who(s.to); return debtRow(s, o, `You owe <b>${esc(o.name)}</b>`, "mine-out", "Settle up"); })
+          .join("")}</ul>` : ""}
+        ${owedToMe.length ? `<h3 class="pos">You are owed ${money(inTotal)}</h3><ul class="list settle">${owedToMe
+          .map((s) => { const o = who(s.from); return debtRow(s, o, `<b>${esc(o.name)}</b> owes you`, "mine-in", "Collect"); })
+          .join("")}</ul>` : ""}
+        <p class="muted tiny mode-note">${state.trip.simplify ? "Simplify debts is on: fewest payments for the group. Turn it off in More." : "Only what you owe and what's owed to you. Simplify debts is off (change in More)."}</p>
         <button class="btn small ghost" id="record">Record a different payment</button>
       </div>
-      <div class="card pad">
-        <h2>Balances</h2>
+      <details class="card pad">
+        <summary><b>Everyone in the group</b></summary>
+        ${others.length ? `<h3>Between others</h3><ul class="list settle">${others
+          .map((s) => `<li class="spread"><span>${esc(who(s.from).name)} owes ${esc(who(s.to).name)}</span><b>${money(s.amount)}</b></li>`)
+          .join("")}</ul>` : ""}
+        <h3>Balances</h3>
         <ul class="list balances">${rows
           .map(
             (m) => `<li><div class="spread"><span class="flow">${avatar(m.name, m.id, "", m.avatar)}<span>${esc(m.name)}${m.id === state.me ? " (you)" : ""}<span class="muted small block">paid ${money(m.paid)} · share ${money(m.share)}</span></span></span>
@@ -969,7 +988,7 @@ const panels = {
               <div class="track"><span class="bar ${m.balance >= 0 ? "pos-bg" : "neg-bg"}" data-w="${Math.round((Math.abs(m.balance) / max) * 100)}"></span></div></li>`,
           )
           .join("")}</ul>
-      </div>
+      </details>
       ${cats.length ? `<div class="card pad"><h2>Where the money went</h2><ul class="list">${cats
         .map(([k, v]) => `<li><div class="spread"><span>${(CATEGORIES[k] ?? CATEGORIES.other).join(" ")}</span><b>${money(v)}</b></div><div class="track"><span class="bar pos-bg" data-w="${Math.round((v / state.total) * 100)}"></span></div></li>`)
         .join("")}</ul></div>` : ""}`;
@@ -1007,6 +1026,8 @@ const panels = {
           <label>Currency <select name="currency">${CURRENCIES.map((c) => `<option ${c === state.trip.currency ? "selected" : ""}>${c}</option>`).join("")}</select></label>
           <button class="btn">Save</button>
         </form>
+        <label class="switch"><input type="checkbox" id="simplify" ${state.trip.simplify ? "checked" : ""}><i></i> Simplify debts</label>
+        <p class="muted tiny">Off: everyone pays back exactly who they owe. On: debts are combined across the group so there are fewer payments (A might pay C instead of B).</p>
         <a class="btn" href="${tripPath("/export.csv")}" download>⬇ Download as spreadsheet (CSV)</a>
         ${state.trip.isOwner ? `<button class="btn danger" id="del-trip">Delete trip</button>` : ""}
       </div>
@@ -1058,6 +1079,7 @@ const wire = {
       e.preventDefault();
       mutate("PATCH", "", Object.fromEntries(new FormData(e.target)), "Saved");
     });
+    $("#simplify").addEventListener("change", (e) => mutate("PATCH", "", { simplify: e.target.checked }, e.target.checked ? "Simplify debts on" : "Simplify debts off"));
     $("#del-trip")?.addEventListener("click", async () => {
       const yes = await confirmStep({
         title: `Delete “${state.trip.name}” for everyone?`,

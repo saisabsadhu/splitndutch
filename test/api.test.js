@@ -249,7 +249,7 @@ test("phone sign-up: Indian numbers in any format, login with phone or email", a
   assert.equal((await c.call("PATCH", "/api/me", { phone: "+44 7700 900123" })).data.user.phone, "+447700900123");
 });
 
-test("settle up shows who owes whom directly (never simplified)", async () => {
+test("settle up is direct by default; simplify debts is an opt-in trip setting", async () => {
   const asha = await signup("Asha");
   const { id } = (await asha.call("POST", "/api/trips", { name: "Pelling", members: ["Ben", "Cy"] })).data;
   const s0 = (await asha.call("GET", `/api/trips/${id}`)).data;
@@ -261,4 +261,10 @@ test("settle up shows who owes whom directly (never simplified)", async () => {
     { from: b, to: a, amount: 10000 },
     { from: c, to: b, amount: 10000 },
   ]);
+  assert.equal(s.trip.simplify, false);
+  const on = (await asha.call("PATCH", `/api/trips/${id}`, { simplify: true })).data;
+  assert.equal(on.trip.simplify, true);
+  assert.deepEqual(on.settlements, [{ from: c, to: a, amount: 10000 }]);
+  const off = (await asha.call("PATCH", `/api/trips/${id}`, { simplify: false })).data;
+  assert.equal(off.settlements.length, 2);
 });
