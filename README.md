@@ -38,6 +38,10 @@ npm run deploy           # prints the public *.workers.dev link
 
 `npm run dev:cf` runs the same thing locally on port 8787, and `BASE_URL=http://localhost:8787 npm test` tests it. Free limits are 100,000 requests a day and 5 GB of storage. Pushing to `main` does not deploy; run `npm run deploy`.
 
+### Deploys from GitHub
+
+Cloudflare Workers Builds is connected to this repository, so every push to the connected branch is tested and deployed by Cloudflare itself (no laptop or API key needed). `npm run deploy` from a signed-in machine still works too.
+
 ### Logs
 
 Every API request is logged as one JSON line (`time, level, message, method, path, status, ms, reqId, trip`), and errors include a short stack. See them in the Cloudflare dashboard under **Workers & Pages → splitndutch → Observability**, or live with `npx wrangler@4 tail`. Each trip also keeps its own human-readable History.
