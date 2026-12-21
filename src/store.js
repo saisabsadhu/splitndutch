@@ -962,7 +962,7 @@ export class Store {
       entries: c.entries,
       total: c.total,
       byCategory: c.byCategory,
-      settlements: c.trip.simplify ? settleUp(c.net) : pairwiseDebts(c.entries),
+      settlements: pairwiseDebts(c.entries), // Saisab wants plain "who owes whom", never simplified
       activity: this.q.activity.all(tripId),
     };
   }
@@ -1027,7 +1027,7 @@ export class Store {
         shares: who(e.shares),
         note: e.note ?? "",
       })),
-      settleUp: (c.trip.simplify ? settleUp(c.net) : pairwiseDebts(c.entries)).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
+      settleUp: pairwiseDebts(c.entries).map((s) => ({ from: name.get(s.from), to: name.get(s.to), amount: rupees(s.amount) })),
       // Who did what, oldest first. The sheet appends new rows to a log that is never rewritten.
       log: this.q.activityAll.all(tripId).map((a) => ({ id: a.id, at: a.at, who: a.actor ?? "", action: a.action, detail: a.detail })),
     };

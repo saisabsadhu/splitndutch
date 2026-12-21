@@ -956,22 +956,8 @@ const panels = {
     const cats = Object.entries(state.byCategory).sort((a, b) => b[1] - a[1]);
     return `
       <div class="card pad">
-        <div class="spread settle-head"><h2>Settle up</h2>
-          <label class="switch" title="Simplify debts"><span class="small">Simplify debts</span><input type="checkbox" role="switch" id="simplify" ${state.trip.simplify ? "checked" : ""}><i aria-hidden="true"></i></label></div>
-        <p class="muted tiny mode-note">${state.trip.simplify
-          ? "On: the fewest payments that clear everyone, so you may pay someone you didn't owe directly."
-          : "Off: everyone pays back the exact person they owe, for what they actually shared."}</p>
-        ${plan.length
-          ? `<ul class="list settle">${plan
-              .map((s, i) => {
-                const mineOut = s.from === state.me;
-                const mineIn = s.to === state.me;
-                return `<li class="${mineOut ? "mine-out" : mineIn ? "mine-in" : ""}"><div class="flow">${avatar(nameOf(s.from), s.from, "", photoOf(s.from))}<span class="arrow">→</span>${avatar(nameOf(s.to), s.to, "", photoOf(s.to))}<span class="grow"><b>${you(s.from)}</b> ${mineOut ? "pay" : "pays"} <b>${s.to === state.me ? "you" : esc(nameOf(s.to))}</b></span><span class="amt">${money(s.amount)}</span></div>
-                  <div class="row">${mineOut ? `<button class="btn small primary" data-settle="${i}">Settle up</button>` : mineIn ? `<button class="btn small primary" data-settle="${i}">Collect</button>` : `<button class="btn small" data-settle="${i}">Settle</button>`}</div></li>`;
-              })
-              .join("")}</ul>
-              <p class="muted small">Tap <b>Settle up</b> to pay in your UPI app, then mark it paid.</p>`
-          : `<p class="muted">Everyone is settled up. 🎉</p>`}
+        <h2>Settle up</h2>
+        <p class="muted tiny mode-note">Each person pays back exactly who they owe, for what they shared.</p>
         <button class="btn small ghost" id="record">Record a different payment</button>
       </div>
       <div class="card pad">
@@ -1047,9 +1033,7 @@ const wire = {
   },
   balances() {
     $$("[data-settle]").forEach((b) => b.addEventListener("click", () => settleDialog(state.settlements[Number(b.dataset.settle)])));
-    $("#simplify").addEventListener("change", (e) =>
-      mutate("PATCH", "", { simplify: e.target.checked }, e.target.checked ? "Debts simplified: fewest payments" : "Showing who owes whom directly"),
-    );
+
     $("#record").addEventListener("click", () => recordDialog(state.me, state.members.find((m) => m.id !== state.me)?.id, 0));
   },
   people() {
