@@ -1,0 +1,39 @@
+name: Deploy to Cloudflare
+# Tests, then publishes to https://splitndutch.splitndutch.workers.dev.
+# Needs the repository secret CLOUDFLARE_API_TOKEN (Cloudflare → My Profile → API Tokens →
+# "Edit Cloudflare Workers" template). Without it, this skips the deploy step.
+on:
+  push:
+    branches: [main, claude/project-thread-eer7hp]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Deploy
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: npx -y wrangler@4 deploy
+      - name: Check the live site
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: |
+          sleep 5
+          curl -fsS https://splitndutch.splitndutch.workers.dev/healthz
+      - name: No token yet
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: echo "::warning::Add the CLOUDFLARE_API_TOKEN repository secret to deploy automatically."

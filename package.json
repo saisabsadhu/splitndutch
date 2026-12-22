@@ -7,8 +7,11 @@
   "type": "module",
   "engines": { "node": ">=22.13" },
   "scripts": {
+    "vapid": "node -e \"import('./src/push.js').then(async m => console.log(JSON.stringify(await m.generateVapidKeys(), null, 2)))\"",
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
+    "dev:cf": "npx -y wrangler@4 dev",
+    "deploy": "npx -y wrangler@4 deploy",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
   }
 }

@@ -24,12 +24,14 @@ export function splitEqual(total, n) {
 
 /**
  * Net balance per member. Positive = others owe them, negative = they owe.
- * entries: [{ paidBy, amount, shares: [{ memberId, amount }] }]
+ * entries: [{ payers: [{ memberId, amount }], shares: [{ memberId, amount }] }]
+ * (or the older { paidBy, amount } form for a single payer)
  */
 export function balances(memberIds, entries) {
   const net = new Map(memberIds.map((id) => [id, 0]));
   for (const e of entries) {
-    net.set(e.paidBy, (net.get(e.paidBy) ?? 0) + e.amount);
+    const payers = e.payers ?? [{ memberId: e.paidBy, amount: e.amount }];
+    for (const p of payers) net.set(p.memberId, (net.get(p.memberId) ?? 0) + p.amount);
     for (const s of e.shares) net.set(s.memberId, (net.get(s.memberId) ?? 0) - s.amount);
   }
   return net;
@@ -61,4 +63,67 @@ export function settleUp(net) {
     if (d.v === 0) debtors.shift();
   }
   return out;
+}
+
+/**
+ * Who owes whom directly, without simplifying: for every expense each person owes
+ * the payer(s) their own share (split across several payers in proportion to what
+ * each paid). Payments count against those debts. Each pair is then netted, so A
+ * and B never owe each other at the same time. Totals match `balances`.
+ */
+export function pairwiseDebts(entries) {
+  const owe = new Map(); // "from>to" -> amount
+  const add = (from, to, amt) => {
+    if (from === to || !amt) return;
+    const k = `${from}>${to}`;
+    owe.set(k, (owe.get(k) ?? 0) + amt);
+  };
+  for (const e of entries) {
+    const payers = (e.payers ?? [{ memberId: e.paidBy, amount: e.amount }]).filter((p) => p.amount > 0);
+    if (!payers.length) continue;
+    for (const s of e.shares) {
+      const parts = allocate(s.amount, payers.map((p) => p.amount));
+      payers.forEach((p, i) => add(s.memberId, p.memberId, parts[i]));
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const [k, v] of owe) {
+    const [a, b] = k.split(">");
+    const pair = [a, b].sort().join("|");
+    if (seen.has(pair)) continue;
+    seen.add(pair);
+    const back = owe.get(`${b}>${a}`) ?? 0;
+    const conv = (x) => (/^\d+$/.test(x) ? Number(x) : x);
+    if (v > back) out.push({ from: conv(a), to: conv(b), amount: v - back });
+    else if (back > v) out.push({ from: conv(b), to: conv(a), amount: back - v });
+  }
+  return out.sort((x, y) => y.amount - x.amount || String(x.from).localeCompare(String(y.from)));
+}
+
+/**
+ * Split `total` paise in proportion to `weights` (percent, shares…) using the
+ * largest-remainder method, so the parts always add up to exactly `total`.
+ * Ties go to the earlier entry, so the result is deterministic.
+ */
+export function allocate(total, weights) {
+  const sum = weights.reduce((a, w) => a + w, 0);
+  if (sum <= 0) return weights.map(() => 0);
+  const T = BigInt(total);
+  const S = BigInt(sum);
+  const parts = weights.map((w) => Number((T * BigInt(w)) / S));
+  const rems = weights.map((w, i) => [(T * BigInt(w)) % S, i]);
+  let left = total - parts.reduce((a, b) => a + b, 0);
+  rems.sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] > b[0] ? -1 : 1));
+  for (let k = 0; left > 0; k++, left--) parts[rems[k % rems.length][1]] += 1;
+  return parts;
+}
+
+/** "12.5" -> 1250 (hundredths), for percents and share counts. null if invalid. */
+export function parseWeight(input) {
+  const s = String(input ?? "").replace(/[\s%,]/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const [w, f = ""] = s.split(".");
+  const v = Number(w) * 100 + Number(f.padEnd(2, "0"));
+  return Number.isSafeInteger(v) && v <= 100_000_00 ? v : null;
 }
