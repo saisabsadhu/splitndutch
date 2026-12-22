@@ -78,6 +78,10 @@ Once the Sheet backup is on, the app also sends email from the Google account th
 
 Owner tools (need the `ADMIN_TOKEN` secret as a Bearer token): `GET /api/admin/users` lists sign-ups; `POST /api/admin/welcome` shows who would get the welcome email, and `?send=1` queues it (welcome emails are never automatic, since addresses are not verified). At most 60 emails a day are queued.
 
+## Works without internet
+
+Every trip you belong to is saved on the phone, so trips, expenses and balances open with no signal. Expenses and payments added offline wait on the phone (shown as "Waiting for internet") and sync by themselves when the connection is back, as soon as the app is open. Each one carries its own id, so a retry on patchy data never adds it twice. Edits, deletes and bill photos still need internet.
+
 ## Notifications
 
 When someone adds, edits or deletes an expense you're part of, or records a payment to or from you, you get a notification on the 🔔 bell. Phone notifications use standard Web Push (free, no third-party service): run `npm run vapid` once and save the two values as secrets `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Android works in Chrome; on iPhone, people first add the app to their Home Screen.

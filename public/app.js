@@ -172,15 +172,21 @@ function paintAvatars(root = document) {
 
 async function call(method, path, body) {
   let res;
+  // On patchy mobile data a change can hang for ages: give up after 20 s and keep it on the phone instead.
+  const stop = method !== "GET" && "AbortController" in window ? new AbortController() : null;
+  const timer = stop && setTimeout(() => stop.abort(), 20000);
   try {
     res = await fetch(path, {
       method,
       headers: body ? { "Content-Type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
       credentials: "same-origin",
+      signal: stop?.signal,
     });
   } catch {
     throw Object.assign(new Error("You're offline. Check your connection and try again."), { offline: true });
+  } finally {
+    clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !path.startsWith("/api/auth")) {
@@ -194,17 +200,102 @@ async function call(method, path, body) {
 
 const tripPath = (suffix = "") => `/api/trips/${state.trip.id}${suffix}`;
 
-async function mutate(method, suffix, body, okMsg) {
+// `offline` = { label, amount }: an add (expense or payment) that may be kept on the phone and sent later.
+async function mutate(method, suffix, body, okMsg, offline) {
   try {
     state = await call(method, tripPath(suffix), body ?? (method === "DELETE" ? undefined : {}));
     render();
     if (okMsg) toast(okMsg);
     return true;
   } catch (err) {
+    if (err.offline && offline) {
+      outbox.add({ ...offline, clientId: body.clientId, tripId: state.trip.id, userId: me.id, path: tripPath(suffix), body, at: new Date().toISOString() });
+      render();
+      toast("No internet, so it's saved on this phone. It will sync by itself once you're back online 📶");
+      return "queued";
+    }
     toast(err.message, true);
     return false;
   }
 }
+
+// ---------- offline: changes saved on the phone until there's internet ----------
+
+const OUTBOX = "snd-outbox";
+const outbox = {
+  all() {
+    try {
+      return JSON.parse(localStorage.getItem(OUTBOX)) ?? [];
+    } catch {
+      return [];
+    }
+  },
+  save(list) {
+    localStorage.setItem(OUTBOX, JSON.stringify(list));
+    offlineBar();
+  },
+  add(item) {
+    this.save([...this.all(), item]);
+  },
+  drop(clientId) {
+    this.save(this.all().filter((x) => x.clientId !== clientId));
+  },
+  mine(tripId) {
+    return this.all().filter((x) => x.userId === me?.id && (tripId == null || x.tripId === tripId));
+  },
+};
+const newClientId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
+const entriesWord = (n) => `${n} ${n === 1 ? "entry" : "entries"}`;
+
+function offlineBar() {
+  let bar = $("#offline-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "offline-bar";
+    bar.setAttribute("role", "status");
+    $("header.top").after(bar);
+  }
+  const waiting = me ? outbox.mine().length : 0;
+  const online = navigator.onLine;
+  bar.hidden = online && !waiting;
+  bar.className = online ? "syncing" : "";
+  bar.textContent = !online
+    ? `📴 You're offline. You're seeing what was saved on this phone${waiting ? `, and ${entriesWord(waiting)} will sync when you're back online.` : ". You can still add expenses and payments."}`
+    : `🔄 Syncing ${entriesWord(waiting)} added offline…`;
+}
+
+let flushing = false;
+async function flushOutbox() {
+  offlineBar();
+  if (flushing || !me || !navigator.onLine) return;
+  const items = outbox.mine();
+  if (!items.length) return;
+  flushing = true;
+  let sent = 0;
+  let changed = false;
+  try {
+    for (const it of items) {
+      try {
+        const next = await call("POST", it.path, it.body);
+        outbox.drop(it.clientId);
+        sent++;
+        if (state?.trip?.id === it.tripId) (state = next), (changed = true);
+      } catch (err) {
+        if (err.offline || err.status === 401 || !err.status || err.status >= 500) break; // try again later
+        outbox.drop(it.clientId); // the server said no (e.g. that person was removed): don't retry forever
+        toast(`Couldn't sync “${it.label}”: ${err.message}`, true);
+        changed = true;
+      }
+    }
+  } finally {
+    flushing = false;
+    offlineBar();
+  }
+  if (sent) toast(`Synced ${entriesWord(sent)} you added offline ✓`);
+  if (changed && state && !dlg.open) render();
+}
+window.addEventListener("online", flushOutbox);
+window.addEventListener("offline", offlineBar);
 
 function go(path) {
   history.pushState(null, "", path);
@@ -229,7 +320,12 @@ async function route() {
       return;
     }
     route.loaded = true;
+    if (me && navigator.onLine) {
+      // Load every trip once so they all open later without internet (the service worker keeps a copy).
+      for (const t of myTrips ?? []) fetch(`/api/trips/${t.id}`, { credentials: "same-origin" }).catch(() => {});
+    }
   }
+  flushOutbox();
   renderBar();
   refreshBell();
   window.scrollTo(0, 0);
@@ -861,6 +957,8 @@ async function openTrip(id) {
   render();
   pollTimer = setInterval(async () => {
     if (document.hidden || dlg.open || !state) return;
+    if (!navigator.onLine) return;
+    await flushOutbox();
     refreshBell();
     try {
       const next = await call("GET", tripPath());
@@ -929,6 +1027,16 @@ function myPart(e) {
 
 const panels = {
   expenses() {
+    const waiting = outbox.mine(state.trip.id);
+    const pending = waiting.length
+      ? `<div class="card pad pending"><h3>⏳ Waiting for internet (${waiting.length})</h3><ul class="list">${waiting
+          .map((w) => `<li class="spread"><span>${esc(w.label)}<span class="muted small block">added offline ${ago(w.at)}</span></span><span class="row nowrap"><b>${money(w.amount)}</b><button class="btn small ghost" data-unqueue="${esc(w.clientId)}" aria-label="Don't send this">✕</button></span></li>`)
+          .join("")}</ul><p class="muted tiny">Saved on this phone. Balances will include these once they sync.</p></div>`
+      : "";
+    return pending + this.entryList();
+  },
+
+  entryList() {
     if (!state.entries.length) {
       return `<div class="card pad center empty"><div class="big-emoji">🧾</div><p><b>No expenses yet</b></p><p class="muted">Tap <b>＋ Add expense</b> after the first chai.</p></div>`;
     }
@@ -965,6 +1073,7 @@ const panels = {
     return `
       <div class="card pad">
         <h2>Settle up</h2>
+        ${outbox.mine(state.trip.id).length ? `<p class="muted small">⏳ ${entriesWord(outbox.mine(state.trip.id).length)} added offline ${outbox.mine(state.trip.id).length === 1 ? "isn't" : "aren't"} counted yet.</p>` : ""}
         ${!owedToMe.length && !iOwe.length ? `<p class="muted">🎉 You're all settled up in this trip.</p>` : ""}
         ${iOwe.length ? `<h3 class="neg">You owe ${money(outTotal)}</h3><ul class="list settle">${iOwe
           .map((s) => { const o = who(s.to); return debtRow(s, o, `You owe <b>${esc(o.name)}</b>`, "mine-out", "Settle up"); })
@@ -1042,6 +1151,12 @@ const panels = {
 
 const wire = {
   expenses() {
+    $$("[data-unqueue]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const yes = await confirmStep({ title: "Remove this unsynced entry?", detail: "It was only saved on this phone, so nobody else will see it.", action: "Remove" });
+        if (yes) outbox.drop(b.dataset.unqueue), render();
+      }),
+    );
     $$("[data-entry]").forEach((li) => {
       const open = () => {
         const e = state.entries.find((x) => x.id === Number(li.dataset.entry));
@@ -1153,7 +1268,10 @@ function settleDialog(s) {
       const minor = toMinor(f.get("amount"));
       if (!(minor > 0)) return toast("Enter an amount above 0", true), false;
       const cash = btn?.value === "cash";
-      return mutate("POST", "/payments", { from: s.from, to: s.to, amount: f.get("amount"), date: today() }, `${cash ? "Cash payment" : "Payment"} recorded 🎉`);
+      return mutate("POST", "/payments", { from: s.from, to: s.to, amount: f.get("amount"), date: today(), clientId: newClientId() }, `${cash ? "Cash payment" : "Payment"} recorded 🎉`, {
+        label: `${nameOf(s.from)} paid ${nameOf(s.to)}`,
+        amount: minor,
+      });
     },
   );
   const form = $("#dlg-form");
@@ -1303,7 +1421,10 @@ function recordDialog(from, to, amount) {
       const minor = toMinor(f.get("amount"));
       if (!(minor > 0)) return toast("Enter an amount above 0", true), false;
       if (f.get("from") === f.get("to")) return toast("Pick two different people", true), false;
-      return mutate("POST", "/payments", { from: Number(f.get("from")), to: Number(f.get("to")), amount: f.get("amount"), date: f.get("date") }, "Payment recorded");
+      return mutate("POST", "/payments", { from: Number(f.get("from")), to: Number(f.get("to")), amount: f.get("amount"), date: f.get("date"), clientId: newClientId() }, "Payment recorded", {
+        label: `${nameOf(Number(f.get("from")))} paid ${nameOf(Number(f.get("to")))}`,
+        amount: minor,
+      });
     },
   );
 }
@@ -1485,9 +1606,11 @@ function expenseDialog(e) {
       body.split = mode === "equal" ? { mode, members: inIds } : { mode, values: Object.fromEntries(inIds.map((id) => [id, f.get(`w${id}`) || ""])) };
       if (editing) return mutate("PUT", `/expenses/${e.id}`, body, "Saved");
       const before = new Set(state.entries.map((x) => x.id));
-      const ok = await mutate("POST", "/expenses", body, "Expense added");
+      body.clientId = newClientId();
+      const ok = await mutate("POST", "/expenses", body, "Expense added", { label: String(f.get("description")).trim(), amount: total });
       const photo = f.get("photo");
-      if (ok && photo && photo.size) {
+      if (ok === "queued" && photo && photo.size) toast("Saved offline. Bill photos need internet, so add the photo once it has synced.", true);
+      if (ok === true && photo && photo.size) {
         const created = state.entries.find((x) => !before.has(x.id) && x.kind === "expense");
         if (created) await uploadPhoto(created.id, photo);
       }
@@ -1641,6 +1764,7 @@ document.addEventListener("click", (e) => {
 window.addEventListener("popstate", route);
 dlg.addEventListener("click", (e) => e.target === dlg && dlg.close());
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) flushOutbox();
   if (!document.hidden) refreshBell();
   if (!document.hidden && state && !dlg.open) call("GET", tripPath()).then((s) => ((state = s), render())).catch(() => {});
 });

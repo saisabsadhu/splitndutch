@@ -150,7 +150,13 @@ const V6 = `ALTER TABLE trips ADD COLUMN simplify INTEGER NOT NULL DEFAULT 1;`;
 // Version 7: simplify debts is off unless the trip turns it on (Splitwise default).
 const V7 = `UPDATE trips SET simplify = 0;`;
 
-const MIGRATIONS = [V2, V3, V4, V5, V6, V7];
+// Version 8: entries added offline carry the phone's own id, so a retried upload never adds them twice.
+const V8 = `
+ALTER TABLE entries ADD COLUMN client_id TEXT;
+CREATE UNIQUE INDEX entries_client ON entries(trip_id, client_id) WHERE client_id IS NOT NULL;
+`;
+
+const MIGRATIONS = [V2, V3, V4, V5, V6, V7, V8];
 export const MAX_MAIL_TRIES = 6;
 export const MAIL_PER_DAY = 60; // Gmail's free limit is about 100 a day
 
@@ -193,6 +199,8 @@ const clean = (s, max) => (typeof s === "string" ? s.trim().replace(/\s+/g, " ")
 const UPI = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{1,64}$/;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const clientIdOf = (v) => (typeof v === "string" && CLIENT_ID.test(v) ? v : null);
 const MAX_MEMBERS = 50;
 export const RECEIPT_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const MAX_RECEIPT = 1_500_000;
@@ -295,8 +303,9 @@ export class Store {
       payers: p(`SELECT x.entry_id, x.member_id, x.amount FROM payers x
                  JOIN entries e ON e.id = x.entry_id WHERE e.trip_id = ? AND e.deleted_at IS NULL ORDER BY x.member_id`),
       entry: p("SELECT id, kind, description, amount FROM entries WHERE id = ? AND trip_id = ? AND deleted_at IS NULL"),
-      insertEntry: p(`INSERT INTO entries (trip_id, kind, description, amount, paid_by, split_mode, category, note, spent_on)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      insertEntry: p(`INSERT INTO entries (trip_id, kind, description, amount, paid_by, split_mode, category, note, spent_on, client_id)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      entryByClient: p("SELECT id FROM entries WHERE trip_id = ? AND client_id = ?"),
       updateEntry: p(`UPDATE entries SET description = ?, amount = ?, paid_by = ?, split_mode = ?, category = ?, note = ?, spent_on = ?
                       WHERE id = ? AND trip_id = ?`),
       clearShares: p("DELETE FROM shares WHERE entry_id = ?"),
@@ -744,9 +753,12 @@ export class Store {
 
   addExpense(tripId, user, body) {
     const { trip } = this.access(tripId, user);
+    const cid = clientIdOf(body.clientId);
+    const seen = cid && this.q.entryByClient.get(trip.id, cid);
+    if (seen) return seen.id; // already arrived (a retry from a phone that was offline)
     const e = this.#expenseInput(trip.id, body);
     return this.db.transaction(() => {
-      const { lastInsertRowid } = this.q.insertEntry.run(trip.id, "expense", e.description, e.amount, e.mainPayer, e.mode, e.category, e.note, e.date);
+      const { lastInsertRowid } = this.q.insertEntry.run(trip.id, "expense", e.description, e.amount, e.mainPayer, e.mode, e.category, e.note, e.date, cid);
       const id = Number(lastInsertRowid);
       this.#writeEntry(id, e);
       this.note(trip.id, user, "expense.add", `Added “${e.description}” ${fmt(e.amount)} paid by ${e.payerText}`);
@@ -777,8 +789,11 @@ export class Store {
     });
   }
 
-  addPayment(tripId, user, { from, to, amount, date }) {
+  addPayment(tripId, user, { from, to, amount, date, clientId }) {
     const { trip } = this.access(tripId, user);
+    const cid = clientIdOf(clientId);
+    const seen = cid && this.q.entryByClient.get(trip.id, cid);
+    if (seen) return seen.id;
     const a = this.q.member.get(Number(from), trip.id);
     const b = this.q.member.get(Number(to), trip.id);
     if (!a || !b) throw new HttpError(400, "Pick who paid whom");
@@ -786,7 +801,7 @@ export class Store {
     if (!Number.isSafeInteger(amount) || amount <= 0) throw new HttpError(400, "Enter a valid amount");
     const day = DATE.test(date ?? "") ? date : new Date().toISOString().slice(0, 10);
     return this.db.transaction(() => {
-      const { lastInsertRowid } = this.q.insertEntry.run(trip.id, "payment", `${a.name} paid ${b.name}`, amount, a.id, "exact", "other", null, day);
+      const { lastInsertRowid } = this.q.insertEntry.run(trip.id, "payment", `${a.name} paid ${b.name}`, amount, a.id, "exact", "other", null, day, cid);
       const id = Number(lastInsertRowid);
       this.q.insertPayer.run(id, a.id, amount);
       this.q.insertShare.run(id, b.id, amount, amount);

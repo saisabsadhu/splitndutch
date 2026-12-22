@@ -426,3 +426,10 @@ details.card > summary::-webkit-details-marker { display: none; }
 details.card > summary::after { content: "▾"; color: var(--muted); transition: transform .2s; }
 details.card[open] > summary::after { transform: rotate(180deg); }
 details.card h3, .card h3.pos, .card h3.neg { font-size: 1rem; margin: 14px 0 6px; }
+/* Offline */
+#offline-bar { position: sticky; top: 0; z-index: 20; background: #4a3b12; color: #fff6dc; font-size: .9rem; font-weight: 500; padding: 8px 16px; text-align: center; }
+#offline-bar.syncing { background: var(--green); color: #fff; }
+#offline-bar[hidden] { display: none; }
+.pending { border: 1.5px dashed color-mix(in srgb, var(--gold, #d9861c) 70%, transparent); }
+.pending h3 { margin: 0 0 6px; font-size: 1rem; }
+.pending li + li { margin-top: 8px; }

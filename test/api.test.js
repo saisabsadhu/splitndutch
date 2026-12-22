@@ -268,3 +268,19 @@ test("settle up is direct by default; simplify debts is an opt-in trip setting",
   const off = (await asha.call("PATCH", `/api/trips/${id}`, { simplify: false })).data;
   assert.equal(off.settlements.length, 2);
 });
+
+test("an entry sent twice from an offline phone is only added once", async () => {
+  const asha = await signup("Asha");
+  const { id } = (await asha.call("POST", "/api/trips", { name: "Lachung", members: ["Ben"] })).data;
+  const s0 = (await asha.call("GET", `/api/trips/${id}`)).data;
+  const [a, b] = ["Asha", "Ben"].map((nm) => s0.members.find((m) => m.name === nm).id);
+  const exp = { description: "Yak cheese", amount: "200", paidBy: a, split: { mode: "equal", members: [a, b] }, clientId: "offline-1234-abcd" };
+  await asha.call("POST", `/api/trips/${id}/expenses`, exp);
+  const again = (await asha.call("POST", `/api/trips/${id}/expenses`, exp)).data;
+  assert.equal(again.entries.filter((e) => e.description === "Yak cheese").length, 1);
+  const pay = { from: b, to: a, amount: "100", clientId: "offline-pay-5678" };
+  await asha.call("POST", `/api/trips/${id}/payments`, pay);
+  const s = (await asha.call("POST", `/api/trips/${id}/payments`, pay)).data;
+  assert.equal(s.entries.filter((e) => e.kind === "payment").length, 1);
+  assert.deepEqual(s.settlements, []);
+});
